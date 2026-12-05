@@ -1,0 +1,14 @@
+# Ambiente virtual e bytecode
+.venv/
+__pycache__/
+*.py[cod]
+
+# Segredos locais
+.env
+
+# Caches de ferramentas
+.ruff_cache/
+.pytest_cache/
+
+# Relatórios gerados (evals, cobertura etc.)
+reports/
