@@ -21,7 +21,7 @@ O que foi feito:
   Python 3.11, 3.12, 3.13 e 3.14.
 - README parcial, LICENSE MIT, `.gitignore` e `.env.example` (sem segredos).
 
-## PR 2: executor SQL com guardrails (em revisão)
+## PR 2: executor SQL com guardrails (mergeado)
 
 O que foi feito:
 
@@ -51,19 +51,54 @@ O que foi feito:
   (ausente, 1000, 5, offset, `UNION`, subquery, negativo), timeout determinístico com CTE
   recursiva infinita, checksum de `data/sales.sqlite` igual antes e depois, e CLI.
 
+## PR 3: LLM plugável e tools `run_sql` e `plot_chart` (em revisão)
+
+O que foi feito:
+
+- `src/sql_agent/llm.py`: contrato do LLM como `Protocol` (`LLMClient.complete(messages,
+  tools) -> ToolCallResponse | FinalResponse`), com tipos pydantic imutáveis: `Message`
+  (sistema, usuário, assistente com tool call, resultado de tool), `ToolSpec` (nome,
+  descrição, JSON Schema) e `ToolCall` (id, nome, argumentos). Um `Protocol` porque o agente
+  só precisa do formato do método: o dublê dos testes e o cliente real não herdam de nada em
+  comum, e trocar de provedor não mexe nas tools nem no agente.
+- `ScriptedLLM`: LLM falso e determinístico para pytest e CI. Segue um roteiro de tool calls
+  e termina com texto; um passo pode ser uma função do histórico (para usar números
+  devolvidos por uma tool anterior). Erra se o roteiro acabar ou pedir tool não oferecida.
+- `OllamaClient`: `POST /api/chat` com `urllib` da biblioteca padrão (sem dependência nova),
+  temperatura 0, sem streaming. Configuração só por env (`OLLAMA_HOST`, `OLLAMA_MODEL`
+  padrão `qwen2.5:7b`, `OLLAMA_TIMEOUT_SECONDS`), documentada no `.env.example`. Montagem do
+  payload e leitura da resposta são funções puras, testadas sem socket.
+- `src/sql_agent/tools.py`: `run_sql(sql)` chama sempre `execute_query` (sem caminho
+  paralelo ao banco, sem reimplementar guardrail) e devolve `ToolResult` com `SqlRows`
+  (SQL executado, colunas, linhas, `truncated`) ou a recusa do executor, em português, com
+  `error_kind` (`unsafe`, `invalid`, `timeout`). `plot_chart(title, kind, labels, values)`
+  desenha SVG a partir de séries já calculadas, sem consultar o banco. `Toolbox` expõe os
+  schemas (gerados dos mesmos modelos pydantic que validam os argumentos) e despacha
+  `ToolCall`s; argumentos inválidos e tool desconhecida viram erro da tool, não exceção.
+- `src/sql_agent/chart.py`: gerador de SVG (barras e linha) em Python puro, determinístico,
+  com texto escapado para XML. Sem matplotlib, plotly ou dependência nativa.
+- `tests/conftest.py`: fixture automática que bloqueia conexões de rede em todos os testes.
+- Testes (34 novos, 117 no total): roteiro do dublê, protocolo, configuração e payload do
+  Ollama sem rede; `run_sql` com linhas esperadas, resposta final após o resultado, teto do
+  executor, espião provando que tudo passa por `execute_query`; recusas (`DROP`,
+  multi-statement, `sqlite_master`, `UPDATE`, `WITH ... DELETE`, `load_extension`) com
+  checksum do banco igual; `plot_chart` determinístico e XML válido com título, rótulos e
+  valores; encadeamento `run_sql` + `plot_chart` com uma única consulta ao banco.
+
 ## Roadmap
 
 | PR | Escopo                                                                      | Status     |
 |----|-----------------------------------------------------------------------------|------------|
 | 1  | Esqueleto: FastAPI, `/health`, banco sintético, testes, lint, CI, PROGRESSO | Mergeado   |
-| 2  | Executor SQL com guardrails (somente leitura)                               | Em revisão |
-| 3  | LLM plugável (Protocol) e tools `run_sql` e `plot_chart`; testes com LLM falso | Pendente |
+| 2  | Executor SQL com guardrails (somente leitura)                               | Mergeado   |
+| 3  | LLM plugável (Protocol) e tools `run_sql` e `plot_chart`; testes com LLM falso | Em revisão |
 | 4  | Agente + `POST /ask` (loop de tools, resposta em pt-BR, traço das ferramentas) | Pendente |
 | 5  | Dataset de eval e métricas (resposta certa e caminho de tools certo)        | Pendente   |
 | 6  | Avaliação no CI com pisos + README final com demo                           | Pendente   |
 
 ## Próximo passo
 
-**PR 3: LLM plugável e tools.** Definir a interface do LLM como `Protocol` (para trocar de
-provedor sem mexer no agente) e as tools `run_sql` (sobre o executor do PR 2) e
-`plot_chart`, com testes usando um LLM falso e determinístico, sem rede.
+**PR 4: agente + `POST /ask`.** Loop de tool calling sobre o `LLMClient` e a `Toolbox`
+(com limite de rodadas), prompt de sistema com o schema do banco, resposta final em pt-BR e
+traço das ferramentas chamadas (nome, argumentos, resultado) devolvido pelo endpoint.
+Testes com o `ScriptedLLM`; Ollama opcional para uso local.
