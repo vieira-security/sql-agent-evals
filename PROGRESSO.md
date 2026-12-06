@@ -51,7 +51,7 @@ O que foi feito:
   (ausente, 1000, 5, offset, `UNION`, subquery, negativo), timeout determinístico com CTE
   recursiva infinita, checksum de `data/sales.sqlite` igual antes e depois, e CLI.
 
-## PR 3: LLM plugável e tools `run_sql` e `plot_chart` (em revisão)
+## PR 3: LLM plugável e tools `run_sql` e `plot_chart` (mergeado)
 
 O que foi feito:
 
@@ -85,20 +85,50 @@ O que foi feito:
   checksum do banco igual; `plot_chart` determinístico e XML válido com título, rótulos e
   valores; encadeamento `run_sql` + `plot_chart` com uma única consulta ao banco.
 
+## PR 4: agente e `POST /ask` (em revisão)
+
+O que foi feito:
+
+- `src/sql_agent/agent.py`: `run_agent(question, *, llm, toolbox, max_rounds=6) -> AgentResult`.
+  Prompt de sistema com o schema das quatro tabelas (o mesmo `SCHEMA` do seed), dinheiro em
+  centavos, resposta em pt-BR, proibição de contornar recusas e recusa de escrita, dados
+  pessoais (CPF etc.) e assuntos fora das vendas. Rodadas de tool calling sobre o
+  `LLMClient` e a `Toolbox` do PR 3.
+- Limite de rodadas configurável: estourou, resposta clara em pt-BR e
+  `hit_round_limit: true`, sem exceção (um modelo pequeno pode ficar em ciclo, e cada rodada
+  custa tempo de GPU).
+- Erro de tool (recusa do executor, SQL inválido, argumento inválido) volta para o modelo
+  como resultado da tool, para ele corrigir ou explicar; o loop não quebra.
+- Retorno pydantic: `answer`, `trace` (por chamada: `name`, `arguments`, `ok`, `error_kind`,
+  resumo curto sem todas as linhas, `executed_sql`), `charts` (SVG) e `metadata` (modelo,
+  rodadas, `refused_by_executor`, `hit_round_limit`). O traço é o insumo dos evals de
+  caminho de ferramentas do PR 5.
+- `POST /ask` (`{"question": "..."}`, sem espaços nas pontas, 1 a 1000 caracteres). LLM e
+  `Toolbox` por dependência do FastAPI (`get_llm` = Ollama por env; `get_toolbox` = banco
+  versionado). Banco ausente e LLM indisponível viram 503 com mensagem em pt-BR.
+- CLI `uv run python -m sql_agent.ask "pergunta"`: resposta, traço e metadados; erro claro e
+  código 1 se o Ollama ou o banco não estiverem disponíveis.
+- Sem dependência nova.
+- Testes (22 novos, 139 no total), todos com `ScriptedLLM` e sem rede: SQL com o número certo
+  (161 pedidos pagos), SQL + gráfico com os números da consulta, "apaga os pedidos" recusado
+  com checksum do banco igual, erro de sintaxe corrigido pelo modelo, fora do escopo sem
+  tool, limite de rodadas, resposta vazia, `POST /ask` 200/422/503 (banco ausente, LLM fora
+  do ar, Ollama padrão sem conexão) e CLI.
+
 ## Roadmap
 
 | PR | Escopo                                                                      | Status     |
 |----|-----------------------------------------------------------------------------|------------|
 | 1  | Esqueleto: FastAPI, `/health`, banco sintético, testes, lint, CI, PROGRESSO | Mergeado   |
 | 2  | Executor SQL com guardrails (somente leitura)                               | Mergeado   |
-| 3  | LLM plugável (Protocol) e tools `run_sql` e `plot_chart`; testes com LLM falso | Em revisão |
-| 4  | Agente + `POST /ask` (loop de tools, resposta em pt-BR, traço das ferramentas) | Pendente |
+| 3  | LLM plugável (Protocol) e tools `run_sql` e `plot_chart`; testes com LLM falso | Mergeado |
+| 4  | Agente + `POST /ask` (loop de tools, resposta em pt-BR, traço das ferramentas) | Em revisão |
 | 5  | Dataset de eval e métricas (resposta certa e caminho de tools certo)        | Pendente   |
 | 6  | Avaliação no CI com pisos + README final com demo                           | Pendente   |
 
 ## Próximo passo
 
-**PR 4: agente + `POST /ask`.** Loop de tool calling sobre o `LLMClient` e a `Toolbox`
-(com limite de rodadas), prompt de sistema com o schema do banco, resposta final em pt-BR e
-traço das ferramentas chamadas (nome, argumentos, resultado) devolvido pelo endpoint.
-Testes com o `ScriptedLLM`; Ollama opcional para uso local.
+**PR 5: dataset de eval e métricas.** Conjunto de perguntas em pt-BR com resposta esperada
+(conferida no banco) e caminho de ferramentas esperado; métricas de resposta certa e de
+caminho de tools certo (usando o `trace` devolvido pelo agente), rodando com o `ScriptedLLM`
+nos testes e com o Ollama localmente.
