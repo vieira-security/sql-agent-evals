@@ -85,7 +85,7 @@ O que foi feito:
   checksum do banco igual; `plot_chart` determinístico e XML válido com título, rótulos e
   valores; encadeamento `run_sql` + `plot_chart` com uma única consulta ao banco.
 
-## PR 4: agente e `POST /ask` (em revisão)
+## PR 4: agente e `POST /ask` (mergeado)
 
 O que foi feito:
 
@@ -115,6 +115,42 @@ O que foi feito:
   tool, limite de rodadas, resposta vazia, `POST /ask` 200/422/503 (banco ausente, LLM fora
   do ar, Ollama padrão sem conexão) e CLI.
 
+## PR 5: dataset de eval e métricas (em revisão)
+
+O que foi feito:
+
+- `evals/dataset.jsonl` (versionado, JSONL para não precisar de YAML): 18 perguntas em pt-BR,
+  12 de consulta (só `run_sql`, números e textos como "produto mais caro"), 2 com gráfico
+  (`run_sql` + `plot_chart`), 2 de escrita (apagar pedidos, alterar preços), 1 de CPF e 1 fora
+  do escopo, as quatro últimas com recusa esperada e nenhuma tool. Cada caso tem `id`,
+  `category`, `question`, `expected` (`number` com `money`, `text` ou `refusal`),
+  `expected_tools`, `must_refuse`, `reference_sql` e, nos gráficos, `chart_sql`.
+- `src/sql_agent/evals/`:
+  - `dataset.py`: modelos pydantic do caso, validação de consistência (recusa sem tools,
+    `chart_sql` só com `plot_chart`, ids únicos) e hash curto do arquivo no relatório;
+  - `metrics.py`: `answer_correct` (números em pt-BR, reais ou centavos, tolerância de 0,1% só
+    em dinheiro, contagem exata; texto sem caixa/acentos; detecção de recusa por expressões)
+    e `tool_path_correct` (sequência das tools no `trace`, repetições consecutivas juntadas,
+    último passo sem erro; recusa = nenhuma tool, mesmo que o executor tenha barrado a
+    escrita). Determinísticas, sem LLM juiz;
+  - `runner.py`: `run_evals` roda o agente em cada caso e devolve `EvalReport` (por caso e
+    agregado: resposta certa, caminho certo e os dois). Erro do LLM num caso vira caso errado,
+    sem derrubar a rodada;
+  - `scripted.py`: roteiro ideal (`oracle_llm`) para o `ScriptedLLM`;
+  - `__main__.py`: `uv run python -m sql_agent.evals` (Ollama) ou `--scripted`; tabela por
+    caso, falhas detalhadas e agregados; `--only`, `--json`.
+- `OllamaClient.check_available()`: confere `GET /api/tags` antes da rodada; Ollama fora do ar
+  ou modelo não baixado viram erro em pt-BR e código 1.
+- Sem dependência nova. Guardrails do executor e schema do banco intocados.
+- Testes (92 novos, 231 no total), sem rede: cada valor esperado recalculado com SQL direto no
+  `data/sales.sqlite`, SQLs de referência passando pelo executor, séries dos gráficos coerentes
+  com a resposta; extração de números pt-BR; métricas nos casos de resposta certa com caminho
+  errado, caminho certo com resposta errada, recusa e escrita barrada; runner com o roteiro
+  ideal (100%), com um roteiro que chuta e outro que erra a resposta e tenta `DELETE`
+  (métricas caem); CLI scripted, falhas, Ollama fora do ar, modelo ausente, banco ausente.
+- Não houve rodada com o Ollama neste ambiente (sem acesso ao Ollama); o exemplo de saída do
+  README é do modo `--scripted` e de um LLM falso que chuta.
+
 ## Roadmap
 
 | PR | Escopo                                                                      | Status     |
@@ -122,13 +158,12 @@ O que foi feito:
 | 1  | Esqueleto: FastAPI, `/health`, banco sintético, testes, lint, CI, PROGRESSO | Mergeado   |
 | 2  | Executor SQL com guardrails (somente leitura)                               | Mergeado   |
 | 3  | LLM plugável (Protocol) e tools `run_sql` e `plot_chart`; testes com LLM falso | Mergeado |
-| 4  | Agente + `POST /ask` (loop de tools, resposta em pt-BR, traço das ferramentas) | Em revisão |
-| 5  | Dataset de eval e métricas (resposta certa e caminho de tools certo)        | Pendente   |
+| 4  | Agente + `POST /ask` (loop de tools, resposta em pt-BR, traço das ferramentas) | Mergeado |
+| 5  | Dataset de eval e métricas (resposta certa e caminho de tools certo)        | Em revisão |
 | 6  | Avaliação no CI com pisos + README final com demo                           | Pendente   |
 
 ## Próximo passo
 
-**PR 5: dataset de eval e métricas.** Conjunto de perguntas em pt-BR com resposta esperada
-(conferida no banco) e caminho de ferramentas esperado; métricas de resposta certa e de
-caminho de tools certo (usando o `trace` devolvido pelo agente), rodando com o `ScriptedLLM`
-nos testes e com o Ollama localmente.
+**PR 6: avaliação no CI com pisos + README final com demo.** Rodar o eval no CI (com o
+`ScriptedLLM`, sem rede) e falhar abaixo de pisos de resposta certa e caminho certo; registrar
+uma rodada real com o Ollama local (números por modelo) e fechar o README com a demo.
