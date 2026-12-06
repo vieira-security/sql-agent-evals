@@ -269,6 +269,29 @@ class OllamaClient:
     def from_env(cls, env: Mapping[str, str] | None = None) -> OllamaClient:
         return cls(OllamaSettings.from_env(env))
 
+    def check_available(self, timeout_seconds: float = 5.0) -> None:
+        """Confere se o Ollama responde e tem o modelo baixado (``GET /api/tags``).
+
+        Levanta ``LLMError`` com mensagem em pt-BR; útil antes de uma rodada longa (evals).
+        """
+        url = f"{self.settings.host}/api/tags"
+        try:
+            with urllib.request.urlopen(url, timeout=timeout_seconds) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise LLMError(
+                f"Não foi possível falar com o Ollama em {self.settings.host}: {exc}. "
+                "Ele está rodando? Inicie com: ollama serve"
+            ) from exc
+        except json.JSONDecodeError as exc:
+            raise LLMError("O Ollama devolveu uma resposta que não é JSON.") from exc
+        model = self.settings.model
+        names = {m.get("name") for m in data.get("models") or [] if isinstance(m, Mapping)}
+        if model not in names and f"{model}:latest" not in names:
+            raise LLMError(
+                f"O modelo {model} não está baixado no Ollama. Baixe com: ollama pull {model}"
+            )
+
     def complete(self, messages: Sequence[Message], tools: Sequence[ToolSpec]) -> LLMResponse:
         payload = build_ollama_payload(self.settings.model, messages, tools)
         request = urllib.request.Request(
