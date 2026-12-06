@@ -6,10 +6,11 @@ Agente SQL que responde em português perguntas sobre um banco de vendas, com to
 guardrails contra queries perigosas e uma suíte de evals que mede se a resposta está certa
 **e** se o caminho das ferramentas foi o certo. Roda localmente, sem chave paga.
 
-> **Estado atual: banco + executor SQL seguro.** Este repositório tem, por enquanto, a API
-> FastAPI com `/health`, o banco de vendas sintético, o executor SQL somente leitura com
-> guardrails, os testes e o CI. O agente, as tools e os evals entram nos próximos PRs.
-> Acompanhe em [PROGRESSO.md](PROGRESSO.md).
+> **Estado atual: banco, executor SQL seguro, LLM plugável e tools.** Este repositório tem,
+> por enquanto, a API FastAPI com `/health`, o banco de vendas sintético, o executor SQL
+> somente leitura com guardrails, a interface plugável do LLM (com cliente Ollama e um LLM
+> falso para testes), as tools `run_sql` e `plot_chart`, os testes e o CI. O agente, o
+> `POST /ask` e os evals entram nos próximos PRs. Acompanhe em [PROGRESSO.md](PROGRESSO.md).
 
 ## Por que isso importa numa vaga de AI Engineer
 
@@ -125,11 +126,62 @@ uv run python -m sql_agent.query "SELECT sql FROM sqlite_master"
 Erro: Tabela não permitida: sqlite_master. Tabelas disponíveis: customers, order_items, orders, products.
 ```
 
+## LLM plugável e tools (`run_sql`, `plot_chart`)
+
+O agente (PR 4) vai conversar com o LLM em rodadas de *tool calling*. O contrato fica em
+`src/sql_agent/llm.py`: `LLMClient` é um `Protocol` com um único método,
+`complete(messages, tools)`, que recebe o histórico (sistema + conversa) e as tools
+disponíveis (nome, descrição e JSON Schema dos argumentos) e devolve **ou** uma
+`ToolCallResponse` (nome + argumentos) **ou** uma `FinalResponse` (texto). Depois que a tool
+roda, o chamador acrescenta ao histórico a chamada e o resultado (ok ou erro) e pede a
+próxima rodada. Trocar de provedor é escrever outra classe com o mesmo método; tools e
+agente não mudam.
+
+Implementações:
+
+- `ScriptedLLM`: LLM falso e determinístico, que segue um roteiro prefixado de tool calls e
+  termina com uma resposta em texto. É o que **os testes e o CI usam: sem rede, sem Ollama**.
+- `OllamaClient`: fala com um [Ollama](https://ollama.com) local (`POST /api/chat`), só com
+  a biblioteca padrão. **Opcional**, configurado só por variáveis de ambiente (veja
+  `.env.example`): `OLLAMA_HOST` (padrão `http://127.0.0.1:11434`), `OLLAMA_MODEL` (padrão
+  `qwen2.5:7b`, licença Apache 2.0, com tool calling) e `OLLAMA_TIMEOUT_SECONDS` (padrão 120).
+  Nenhuma chave é necessária.
+
+As tools ficam em `src/sql_agent/tools.py` e devolvem um `ToolResult` (ok com dados, ou erro
+com mensagem em português). `Toolbox` junta as duas, expõe os schemas (`specs`) e despacha
+uma `ToolCall` do modelo validando os argumentos:
+
+- `run_sql(sql)` passa **sempre** pelo `execute_query` do executor acima (mesmo teto de
+  `LIMIT`, timeout, allowlist, modo somente leitura). Não existe caminho paralelo ao banco:
+  se o executor recusa, a tool devolve a recusa, sem tentar "consertar" o SQL.
+- `plot_chart(title, kind, labels, values)` desenha um gráfico SVG (`bar` ou `line`) a
+  partir de números **já calculados**, com um gerador pequeno em Python puro (sem
+  matplotlib nem dependência nativa). Não consulta o banco. A saída tem o SVG, um id estável
+  (hash do conteúdo) e, se a `Toolbox` tiver `chart_dir`, o caminho do arquivo gravado.
+
+Exemplo por código, com dados fixos:
+
+```python
+from sql_agent.tools import plot_chart, run_sql
+
+resultado = run_sql("SELECT status, count(*) AS pedidos FROM orders GROUP BY status")
+print(resultado.data.rows)  # [['cancelled', 25], ['paid', 161], ['refunded', 14]]
+
+recusa = run_sql("DROP TABLE orders")
+print(recusa.error)  # Comando não permitido: DROP. Apenas consultas de leitura ...
+
+grafico = plot_chart("Pedidos por status", "bar", ["cancelled", "paid", "refunded"], [25, 161, 14])
+print(grafico.data.svg[:4])  # <svg
+```
+
+O endpoint de perguntas (`POST /ask`) e o loop do agente **ainda não existem**: entram no
+PR 4.
+
 ## Próximos passos
 
-O agente, as ferramentas do LLM (`run_sql`, que vai usar o executor acima, e `plot_chart`),
-o endpoint de perguntas e os evals ainda **não existem** neste repositório; entram nos
-próximos PRs. Veja o roadmap em [PROGRESSO.md](PROGRESSO.md).
+O agente (loop de tools sobre o `LLMClient`), o endpoint de perguntas `POST /ask` e os evals
+ainda **não existem** neste repositório; entram nos próximos PRs. Veja o roadmap em
+[PROGRESSO.md](PROGRESSO.md).
 
 ## Licença
 
