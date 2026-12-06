@@ -6,11 +6,11 @@ Agente SQL que responde em português perguntas sobre um banco de vendas, com to
 guardrails contra queries perigosas e uma suíte de evals que mede se a resposta está certa
 **e** se o caminho das ferramentas foi o certo. Roda localmente, sem chave paga.
 
-> **Estado atual: banco, executor SQL seguro, LLM plugável e tools.** Este repositório tem,
-> por enquanto, a API FastAPI com `/health`, o banco de vendas sintético, o executor SQL
-> somente leitura com guardrails, a interface plugável do LLM (com cliente Ollama e um LLM
-> falso para testes), as tools `run_sql` e `plot_chart`, os testes e o CI. O agente, o
-> `POST /ask` e os evals entram nos próximos PRs. Acompanhe em [PROGRESSO.md](PROGRESSO.md).
+> **Estado atual: agente e `POST /ask`.** Este repositório tem a API FastAPI (`/health` e
+> `POST /ask`), o banco de vendas sintético, o executor SQL somente leitura com guardrails, a
+> interface plugável do LLM (cliente Ollama e um LLM falso para testes), as tools `run_sql` e
+> `plot_chart`, o loop do agente com traço das ferramentas, uma CLI, os testes e o CI. O
+> dataset de eval e as métricas entram nos próximos PRs. Acompanhe em [PROGRESSO.md](PROGRESSO.md).
 
 ## Por que isso importa numa vaga de AI Engineer
 
@@ -84,7 +84,7 @@ mesmo arquivo); o arquivo gerado com a seed 42 está versionado em `data/sales.s
 
 ## Consulta SQL segura (executor com guardrails)
 
-O agente (próximos PRs) vai mandar SQL escrito por um LLM para o executor em
+O agente manda SQL escrito por um LLM para o executor em
 `src/sql_agent/query.py`. A segurança fica **no executor**, não no prompt: o guardrail já vale
 sozinho, hoje, para qualquer SQL, venha de um modelo ou de uma pessoa.
 
@@ -128,7 +128,7 @@ Erro: Tabela não permitida: sqlite_master. Tabelas disponíveis: customers, ord
 
 ## LLM plugável e tools (`run_sql`, `plot_chart`)
 
-O agente (PR 4) vai conversar com o LLM em rodadas de *tool calling*. O contrato fica em
+O agente conversa com o LLM em rodadas de *tool calling*. O contrato fica em
 `src/sql_agent/llm.py`: `LLMClient` é um `Protocol` com um único método,
 `complete(messages, tools)`, que recebe o histórico (sistema + conversa) e as tools
 disponíveis (nome, descrição e JSON Schema dos argumentos) e devolve **ou** uma
@@ -174,13 +174,83 @@ grafico = plot_chart("Pedidos por status", "bar", ["cancelled", "paid", "refunde
 print(grafico.data.svg[:4])  # <svg
 ```
 
-O endpoint de perguntas (`POST /ask`) e o loop do agente **ainda não existem**: entram no
-PR 4.
+## Agente e `POST /ask`
+
+O loop do agente fica em `src/sql_agent/agent.py`. Ele recebe uma pergunta em português,
+monta o prompt de sistema (schema das quatro tabelas, dinheiro em centavos, responder em
+pt-BR, não tentar contornar recusas, recusar escrita e dados pessoais como CPF) e roda
+rodadas de *tool calling* sobre o `LLMClient` e a `Toolbox` até a resposta final:
+
+- **Limite de rodadas** (6 por padrão, parâmetro `max_rounds`): se o modelo ficar em ciclo, o
+  agente para e responde em português que não conseguiu concluir, sem exceção.
+- **Erro de tool volta para o modelo** como resultado da tool (`ok: false` e a mensagem do
+  executor): o modelo pode corrigir o SQL ou explicar a recusa; o loop não quebra.
+- **Traço devolvido**: para cada chamada, `name`, `arguments`, `ok`, `error_kind`, um resumo
+  curto do resultado (sem todas as linhas) e o SQL de fato executado. Também vêm os gráficos
+  gerados (SVG) e metadados (modelo, rodadas, recusa do executor, limite atingido).
+
+**Uso real precisa do [Ollama](https://ollama.com) rodando com o modelo baixado** (padrão
+`qwen2.5:7b`, configurável em `OLLAMA_MODEL`, veja `.env.example`):
+
+```bash
+ollama pull qwen2.5:7b
+```
+
+```bash
+uv run uvicorn sql_agent.main:app
+```
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/ask -H 'Content-Type: application/json' -d '{"question": "Quantos pedidos foram pagos?"}'
+```
+
+Formato da resposta (este exemplo é o do teste com o LLM falso; o número 161 é o do banco
+versionado, e com o Ollama o texto da resposta e o SQL dependem do modelo):
+
+```json
+{
+  "question": "Quantos pedidos foram pagos?",
+  "answer": "Foram 161 pedidos pagos.",
+  "trace": [
+    {
+      "name": "run_sql",
+      "arguments": {"sql": "SELECT count(*) AS pedidos FROM orders WHERE status = 'paid'"},
+      "ok": true,
+      "summary": "1 linha; colunas: pedidos; primeira: [161]",
+      "error_kind": null,
+      "executed_sql": "SELECT count(*) AS pedidos FROM orders WHERE status = 'paid' LIMIT 100"
+    }
+  ],
+  "charts": [],
+  "metadata": {
+    "model": "ScriptedLLM",
+    "rounds": 2,
+    "max_rounds": 6,
+    "refused_by_executor": false,
+    "hit_round_limit": false
+  }
+}
+```
+
+Erros: pergunta vazia ou com mais de 1000 caracteres devolve **422**; banco ausente ou
+Ollama fora do ar devolvem **503** com mensagem em português (sem traceback).
+
+CLI (também usa o Ollama; se ele não estiver no ar, imprime `Erro: ...` e sai com código 1):
+
+```bash
+uv run python -m sql_agent.ask "Quantos pedidos foram pagos?"
+```
+
+A saída mostra a resposta, cada ferramenta chamada (argumentos, ok/erro e resumo) e os
+metadados. Opções: `--db`, `--max-rounds` e `--chart-dir` (onde gravar os SVGs).
+
+**Testes e CI não usam o Ollama**: o LLM é trocado pelo `ScriptedLLM` via
+`app.dependency_overrides`, e a rede fica bloqueada em todos os testes.
 
 ## Próximos passos
 
-O agente (loop de tools sobre o `LLMClient`), o endpoint de perguntas `POST /ask` e os evals
-ainda **não existem** neste repositório; entram nos próximos PRs. Veja o roadmap em
+O dataset de eval, as métricas (resposta certa e caminho de ferramentas certo) e a avaliação
+no CI ainda **não existem** neste repositório; entram nos próximos PRs. Veja o roadmap em
 [PROGRESSO.md](PROGRESSO.md).
 
 ## Licença
