@@ -1,2 +1,2 @@
-# O dataset do eval tem hash no relatorio: LF em todo checkout, inclusive no Windows.
-evals/dataset.jsonl text eol=lf
+# Datasets do eval têm hash no relatório: LF em todo checkout, inclusive no Windows.
+evals/*.jsonl text eol=lf

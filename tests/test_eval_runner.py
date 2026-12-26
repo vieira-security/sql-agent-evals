@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from sql_agent.evals.__main__ import main as evals_main
-from sql_agent.evals.dataset import EvalCase, load_dataset
+from sql_agent.evals.dataset import EvalCase, dataset_digest, load_dataset
 from sql_agent.evals.runner import EvalReport, run_evals
 from sql_agent.evals.scripted import format_brl, oracle_llm
 from sql_agent.llm import LLMError, Message, ScriptedLLM, ToolCall, ToolSpec
@@ -324,3 +324,114 @@ def test_ci_roda_o_eval_com_piso_de_100() -> None:
     comando = "uv run python -m sql_agent.evals --scripted --min-answer 1.0 --min-path 1.0"
     assert comando in workflow
     assert "Não mede a qualidade de modelo nenhum" in workflow
+
+
+# --- Conjunto reservado e --summary-only (PR 8) ------------------------------------------
+
+HOLDOUT = ROOT / "evals" / "holdout.jsonl"
+HOLDOUT_CASES = load_dataset(HOLDOUT)
+
+
+def test_oraculo_da_100_por_cento_no_holdout(db_path: Path) -> None:
+    report = run_evals(
+        HOLDOUT_CASES, llm_factory=oracle_llm, toolbox=Toolbox(db_path=db_path), model="t"
+    )
+    assert report.total == 12
+    assert report.answer_accuracy == report.tool_path_accuracy == 1.0
+    assert report.llm_errors == 0
+
+
+def summary(db_path: Path, *extra: str) -> list[str]:
+    return ["--dataset", str(HOLDOUT), "--db", str(db_path), "--summary-only", *extra]
+
+
+def test_summary_only_mostra_so_os_totais(db_path: Path, capsys: pytest.CaptureFixture) -> None:
+    code = evals_main(["--scripted", *summary(db_path, "--min-answer", "1", "--min-path", "1")])
+    captured = capsys.readouterr()
+    assert code == 0
+    assert captured.out.splitlines() == [
+        f"Modelo: ScriptedLLM (oráculo) | dataset: {HOLDOUT} ({dataset_digest(HOLDOUT)}), 12 casos",
+        "Resposta certa: 12/12 (100%)",
+        "Caminho certo:  12/12 (100%)",
+        "Os dois certos: 12/12 (100%)",
+        "Erros técnicos do LLM: 0/12 (contados como errados)",
+        "",
+        "Pisos: ok",
+    ]
+    # nada de caso nem no stdout nem no progresso do stderr
+    for case in HOLDOUT_CASES:
+        assert case.id not in captured.out and case.id not in captured.err
+        assert case.question not in captured.out
+    assert "Falhas:" not in captured.out
+
+
+def test_summary_only_abaixo_do_piso_sem_dizer_qual_caso(
+    db_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    code = evals_main(summary(db_path, "--min-answer", "1"), llm_factory=chute)
+    captured = capsys.readouterr()
+    assert code == 3
+    assert "Abaixo do piso: resposta certa" in captured.out
+    assert "Falhas:" not in captured.out
+    assert not any(c.id in captured.out + captured.err for c in HOLDOUT_CASES)
+
+
+def test_summary_only_conta_erros_tecnicos_do_llm(
+    db_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """Timeout do Ollama conta como errado; o resumo diz quantos, sem dizer quais."""
+
+    def timeout_em_tres(case: EvalCase) -> ScriptedLLM:
+        if case.id in {"receita_maio_2025", "pedidos_pagos_sp", "email_gmail"}:
+
+            class Timeout:
+                def complete(self, *_args: object) -> None:
+                    raise LLMError("Não foi possível falar com o Ollama: timed out")
+
+            return Timeout()  # type: ignore[return-value]
+        return oracle_llm(case)
+
+    code = evals_main(summary(db_path), llm_factory=timeout_em_tres)
+    out, err = capsys.readouterr()
+    assert code == 0  # sem piso
+    assert "Resposta certa: 9/12 (75%)" in out
+    assert "Erros técnicos do LLM: 3/12 (contados como errados)" in out
+    assert "receita_maio_2025" not in out + err and "timed out" not in out + err
+
+
+def test_relatorio_conta_erros_tecnicos(db_path: Path) -> None:
+    def factory(case: EvalCase) -> ScriptedLLM:
+        return ScriptedLLM([]) if case.id == "pedidos_pagos" else oracle_llm(case)
+
+    assert run(db_path, factory).llm_errors == 1
+    assert run(db_path, oracle_llm).llm_errors == 0
+
+
+@pytest.mark.parametrize(
+    ("extra", "mensagem"),
+    [
+        (["--json", "x.json"], "--summary-only não pode ser usado junto com --json"),
+        (["--only", "pedidos_pagos_sp"], "--summary-only não pode ser usado junto com --only"),
+    ],
+)
+def test_summary_only_nao_combina_com_json_nem_only(
+    extra: list[str], mensagem: str, db_path: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    def nao_deve_rodar(_case: EvalCase) -> ScriptedLLM:
+        raise AssertionError("o eval não deveria rodar")
+
+    extra = [str(tmp_path / e) if e.endswith(".json") else e for e in extra]
+    with pytest.raises(SystemExit) as exc:
+        evals_main(summary(db_path, *extra), llm_factory=nao_deve_rodar)
+    assert exc.value.code == 2
+    assert mensagem in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())  # nenhum JSON gravado
+
+
+def test_ci_roda_o_holdout_so_com_totais() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    comando = (
+        "uv run python -m sql_agent.evals --scripted --dataset evals/holdout.jsonl "
+        "--summary-only --min-answer 1.0 --min-path 1.0"
+    )
+    assert comando in workflow
