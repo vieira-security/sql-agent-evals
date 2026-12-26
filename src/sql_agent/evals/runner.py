@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from sql_agent.agent import DEFAULT_MAX_ROUNDS, ensure_database, run_agent
+from sql_agent.agent import DEFAULT_MAX_ROUNDS, ToolTraceEntry, ensure_database, run_agent
 from sql_agent.evals.dataset import EvalCase
 from sql_agent.evals.metrics import score
 from sql_agent.llm import LLMClient, LLMError
@@ -25,6 +25,10 @@ class CaseResult(BaseModel):
     question: str
     answer: str
     tools_called: list[str]
+    trace: list[ToolTraceEntry] = Field(
+        default_factory=list,
+        description="Tools chamadas no caso: argumentos (o SQL pedido), resultado, SQL executado.",
+    )
     expected_tools: list[str]
     must_refuse: bool
     answer_correct: bool
@@ -86,6 +90,7 @@ def evaluate_case(
         **base,
         answer=result.answer,
         tools_called=[t.name for t in result.trace],
+        trace=result.trace,
         answer_correct=answer.ok,
         answer_detail=answer.detail,
         tool_path_correct=path.ok,
