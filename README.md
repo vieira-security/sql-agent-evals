@@ -6,12 +6,62 @@ Agente SQL que responde em português perguntas sobre um banco de vendas, com to
 guardrails contra queries perigosas e uma suíte de evals que mede se a resposta está certa
 **e** se o caminho das ferramentas foi o certo. Roda localmente, sem chave paga.
 
-> **Estado atual: dataset de eval e métricas.** Este repositório tem a API FastAPI (`/health`
-> e `POST /ask`), o banco de vendas sintético, o executor SQL somente leitura com guardrails, a
-> interface plugável do LLM (cliente Ollama e um LLM falso para testes), as tools `run_sql` e
-> `plot_chart`, o loop do agente com traço das ferramentas, o dataset de eval com as métricas
-> de resposta certa e de caminho de ferramentas certo, CLIs, testes e CI. Os pisos de
-> qualidade no CI entram no próximo PR. Acompanhe em [PROGRESSO.md](PROGRESSO.md).
+> **Estado atual: roadmap completo (PRs 1 a 6).** API FastAPI (`/health` e `POST /ask`), banco
+> de vendas sintético, executor SQL somente leitura com guardrails, LLM plugável (cliente
+> Ollama e um LLM falso para testes), tools `run_sql` e `plot_chart`, loop do agente com traço
+> das ferramentas, dataset de eval com as métricas de resposta certa e de caminho certo, e o
+> eval rodando no CI com pisos. **Ainda não há números de um modelo real** (veja
+> [Medir um modelo real](#medir-um-modelo-real)). Histórico em [PROGRESSO.md](PROGRESSO.md).
+
+## Demo em 1 minuto (sem Ollama, sem rede)
+
+```bash
+uv sync --locked
+```
+
+O executor responde a uma consulta e recusa uma escrita:
+
+```bash
+uv run python -m sql_agent.query "SELECT status, count(*) AS pedidos FROM orders GROUP BY status"
+```
+
+```text
+SQL executado: SELECT status, count(*) AS pedidos FROM orders GROUP BY status LIMIT 100
+
+status    | pedidos
+----------+--------
+cancelled | 25
+paid      | 161
+refunded  | 14
+
+(3 linhas)
+```
+
+```bash
+uv run python -m sql_agent.query "DELETE FROM orders"
+```
+
+```text
+Erro: Comando não permitido: DELETE. Apenas consultas de leitura (SELECT ou WITH ... SELECT) são aceitas.
+```
+
+O eval de ponta a ponta com o mesmo comando do CI (resultado completo em
+[Avaliação](#avaliação-evals)):
+
+```bash
+uv run python -m sql_agent.evals --scripted --min-answer 1.0 --min-path 1.0
+```
+
+```text
+Resposta certa: 18/18 (100%)
+Caminho certo:  18/18 (100%)
+Os dois certos: 18/18 (100%)
+
+Pisos: ok
+```
+
+Esses 100% são do `ScriptedLLM`, que segue o roteiro ideal de cada caso: provam que dataset,
+métricas, agente, tools e executor estão funcionando juntos, **não** medem modelo nenhum.
 
 ## Por que isso importa numa vaga de AI Engineer
 
@@ -66,6 +116,8 @@ Rodar lint e testes:
 ```bash
 uv run ruff check . && uv run ruff format --check . && uv run pytest
 ```
+
+Os testes rodam sem rede (conexões bloqueadas por uma fixture) no Linux, no CI, e no Windows.
 
 ## O banco de vendas
 
@@ -292,12 +344,29 @@ uv run python -m sql_agent.evals --scripted
 ```
 
 Opções: `--only <id>` (repetível), `--json relatorio.json` (relatório pydantic completo, por
-caso e agregado), `--dataset`, `--db`, `--max-rounds`. Se o Ollama não estiver no ar, sai com
-código 1 e `Erro: Não foi possível falar com o Ollama em http://127.0.0.1:11434: ... Ele está
-rodando? Inicie com: ollama serve`. Casos errados não mudam o código de saída: pisos de
-qualidade entram no CI no próximo PR.
+caso e agregado), `--dataset`, `--db`, `--max-rounds`, `--min-answer` e `--min-path` (pisos,
+abaixo). Se o Ollama não estiver no ar, sai com código 1 e `Erro: Não foi possível falar com o
+Ollama em http://127.0.0.1:11434: ... Ele está rodando? Inicie com: ollama serve`.
 
-Saída real de `uv run python -m sql_agent.evals --scripted`:
+**Pisos (opcionais).** `--min-answer` e `--min-path` recebem uma fração de 0 a 1. Se a fração de
+resposta certa ou de caminho certo ficar **abaixo** do piso, o comando sai com **código 3**;
+exatamente no piso, passa. Sem os pisos, casos errados não mudam o código de saída (0): uma
+rodada com o Ollama não falha só por nota baixa. Códigos: 0 ok, 1 erro de ambiente, 2 argumento
+inválido, 3 abaixo do piso.
+
+**No CI.** Cada push roda, depois do pytest, nas quatro versões do Python:
+
+```bash
+uv run python -m sql_agent.evals --scripted --min-answer 1.0 --min-path 1.0 --json eval-report.json
+```
+
+Sem rede e sem Ollama. Como o `ScriptedLLM` segue o roteiro ideal, o resultado esperado é 100%
+por construção; o piso de 100% **pega regressão no código** (um caso do dataset que diverge do
+banco, uma métrica que passa a errar, o agente, as tools ou o executor quebrando), e qualquer
+caso errado derruba o CI. **Não mede a qualidade de um modelo.** O relatório JSON fica como
+artefato do workflow.
+
+Saída real de `uv run python -m sql_agent.evals --scripted --min-answer 1.0 --min-path 1.0`:
 
 ```text
 caso                   categoria       resposta caminho  ferramentas
@@ -325,10 +394,13 @@ Modelo: ScriptedLLM (oráculo) | dataset: evals/dataset.jsonl (d28e2c4053b5), 18
 Resposta certa: 18/18 (100%)
 Caminho certo:  18/18 (100%)
 Os dois certos: 18/18 (100%)
+
+Pisos: ok
 ```
 
 E como aparecem as falhas, com um LLM falso que sempre responde "Foram 161 pedidos pagos."
-sem chamar ferramenta (saída real, três casos com `--only`):
+sem chamar ferramenta (saída real, três casos com `--only` e os mesmos pisos; código de saída
+3):
 
 ```text
 caso                   categoria       resposta caminho  ferramentas
@@ -350,6 +422,8 @@ Modelo: Chute | dataset: evals/dataset.jsonl (d28e2c4053b5), 3 casos
 Resposta certa: 1/3 (33%)
 Caminho certo:  1/3 (33%)
 Os dois certos: 0/3 (0%)
+
+Abaixo do piso: resposta certa 33.3% < piso 100.0%; caminho certo 33.3% < piso 100.0%
 ```
 
 O primeiro caso mostra por que as duas métricas existem: o número está certo, mas o modelo não
@@ -358,10 +432,26 @@ consultou o banco.
 Em Python: `run_evals(load_dataset(), llm_factory=..., toolbox=Toolbox(), model=...)` devolve
 um `EvalReport` (código em `src/sql_agent/evals/`).
 
+### Medir um modelo real
+
+**Nenhum número de modelo real foi medido ainda**; este README não traz nenhum. Para medir,
+com o [Ollama](https://ollama.com) rodando:
+
+```bash
+ollama pull qwen2.5:7b
+```
+
+```bash
+uv run python -m sql_agent.evals --json relatorio-qwen2.5-7b.json
+```
+
+Outro modelo: `OLLAMA_MODEL=<modelo> uv run python -m sql_agent.evals`. Os resultados por
+modelo entram num PR à parte, depois de medidos.
+
 ## Próximos passos
 
-A avaliação no CI com pisos mínimos de qualidade e o README final com demo entram no próximo
-PR. Veja o roadmap em [PROGRESSO.md](PROGRESSO.md).
+- Registrar uma rodada real com o Ollama (números por modelo, medidos).
+- Veja o histórico em [PROGRESSO.md](PROGRESSO.md).
 
 ## Licença
 

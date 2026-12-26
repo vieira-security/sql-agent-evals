@@ -115,7 +115,7 @@ O que foi feito:
   tool, limite de rodadas, resposta vazia, `POST /ask` 200/422/503 (banco ausente, LLM fora
   do ar, Ollama padrão sem conexão) e CLI.
 
-## PR 5: dataset de eval e métricas (em revisão)
+## PR 5: dataset de eval e métricas (mergeado)
 
 O que foi feito:
 
@@ -151,6 +151,34 @@ O que foi feito:
 - Não houve rodada com o Ollama neste ambiente (sem acesso ao Ollama); o exemplo de saída do
   README é do modo `--scripted` e de um LLM falso que chuta.
 
+## PR 6: avaliação no CI com pisos + README final com demo (em revisão)
+
+O que foi feito:
+
+- Testes no Windows: a fixture `sem_rede` bloqueava o `connect` interno do
+  `socket.socketpair()`, que o Windows emula no localhost e o event loop do `TestClient` usa; os
+  9 testes de API falhavam. Agora o `connect` é liberado só durante a chamada de `socketpair()`
+  e só na thread que a fez, nunca por endereço; 127.0.0.1 e localhost seguem bloqueados.
+  Commit separado, com 4 testes que confirmam o bloqueio (inclusive depois de um
+  `socketpair()` com e sem erro).
+- `uv run python -m sql_agent.evals`: pisos opcionais `--min-answer` e `--min-path` (fração de
+  0 a 1). Abaixo do piso, lista a métrica, o valor e o piso e sai com código 3; exatamente no
+  piso, passa (`>=`). Sem pisos, código 0 mesmo com casos errados (a rodada com Ollama não
+  falha por nota baixa). Piso fora de 0 a 1 é erro de argumento. `main()` aceita um
+  `llm_factory` (roteiro por caso nos testes).
+- CI: passo novo depois do pytest, nas quatro versões do Python,
+  `--scripted --min-answer 1.0 --min-path 1.0 --json eval-report.json`; o relatório sobe como
+  artefato (só no 3.14). O `ScriptedLLM` dá 100% por construção: o piso pega regressão no
+  código, não mede modelo; isso está escrito no workflow e no README.
+- README final: demo em 1 minuto sem Ollama (saídas reais), pisos e códigos de saída, o que o
+  CI mede e como medir um modelo real. Nenhum número de modelo real: não houve rodada com o
+  Ollama neste ambiente.
+- Sem dependência nova. Executor, agente, métricas, dataset e banco intocados.
+- Testes (16 novos, 247 no total; os 231 anteriores passam sem mudança): oráculo com piso 100%,
+  exatamente no piso, resposta abaixo, caminho abaixo, as duas abaixo, um piso só, sem piso,
+  piso inválido (sem rodar o eval), `--scripted` sem criar `OllamaClient`, e o `ci.yml` com o
+  comando do eval e o aviso de que não mede modelo.
+
 ## Roadmap
 
 | PR | Escopo                                                                      | Status     |
@@ -159,11 +187,9 @@ O que foi feito:
 | 2  | Executor SQL com guardrails (somente leitura)                               | Mergeado   |
 | 3  | LLM plugável (Protocol) e tools `run_sql` e `plot_chart`; testes com LLM falso | Mergeado |
 | 4  | Agente + `POST /ask` (loop de tools, resposta em pt-BR, traço das ferramentas) | Mergeado |
-| 5  | Dataset de eval e métricas (resposta certa e caminho de tools certo)        | Em revisão |
-| 6  | Avaliação no CI com pisos + README final com demo                           | Pendente   |
+| 5  | Dataset de eval e métricas (resposta certa e caminho de tools certo)        | Mergeado   |
+| 6  | Avaliação no CI com pisos + README final com demo                           | Em revisão |
 
 ## Próximo passo
 
-**PR 6: avaliação no CI com pisos + README final com demo.** Rodar o eval no CI (com o
-`ScriptedLLM`, sem rede) e falhar abaixo de pisos de resposta certa e caminho certo; registrar
-uma rodada real com o Ollama local (números por modelo) e fechar o README com a demo.
+Registrar uma rodada real com o Ollama local (números por modelo, medidos) num PR à parte.

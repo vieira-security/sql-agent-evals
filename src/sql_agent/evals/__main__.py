@@ -3,8 +3,16 @@
     uv run python -m sql_agent.evals              # Ollama local (OLLAMA_* do .env.example)
     uv run python -m sql_agent.evals --scripted   # ScriptedLLM (oráculo), sem Ollama
 
-Se o Ollama não estiver no ar (ou sem o modelo), imprime ``Erro: ...`` e sai com código 1.
-O código de saída é 0 mesmo com casos errados: pisos de qualidade entram no CI no PR 6.
+Pisos opcionais: ``--min-answer`` e ``--min-path`` (fração de 0 a 1). Com eles, se a fração
+de resposta certa ou de caminho certo ficar abaixo do piso, sai com código 3. Sem eles, a
+rodada não falha por nota baixa (código 0 mesmo com casos errados).
+
+O CI roda ``--scripted --min-answer 1.0 --min-path 1.0``. O roteiro ideal dá 100% por
+construção, então esse piso pega regressão no código (dataset, métricas, runner, agente,
+tools, executor); não mede a qualidade de modelo nenhum.
+
+Códigos de saída: 0 ok; 1 erro de ambiente (Ollama fora do ar, banco ausente, dataset
+inválido); 2 argumento inválido (argparse); 3 abaixo do piso.
 """
 
 from __future__ import annotations
@@ -21,6 +29,36 @@ from sql_agent.evals.scripted import oracle_llm
 from sql_agent.llm import LLMClient, LLMError, OllamaClient
 from sql_agent.query import DEFAULT_DB_PATH
 from sql_agent.tools import Toolbox
+
+EXIT_BELOW_FLOOR = 3
+
+
+def _fraction(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"piso inválido: {text!r} (use 0 a 1)") from None
+    if not 0.0 <= value <= 1.0:
+        raise argparse.ArgumentTypeError(f"piso fora de 0 a 1: {text}")
+    return value
+
+
+def check_floors(
+    report: EvalReport, *, min_answer: float | None, min_path: float | None
+) -> list[str]:
+    """Devolve uma linha por métrica abaixo do piso (lista vazia = pisos atendidos).
+
+    A comparação é ``>=``: ficar exatamente no piso passa.
+    """
+    below = []
+    checks = [
+        ("resposta certa", report.answer_accuracy, min_answer),
+        ("caminho certo", report.tool_path_accuracy, min_path),
+    ]
+    for name, value, floor in checks:
+        if floor is not None and value < floor:
+            below.append(f"{name} {value:.1%} < piso {floor:.1%}")
+    return below
 
 
 def _mark(ok: bool) -> str:
@@ -63,7 +101,11 @@ def format_report(report: EvalReport) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None, llm: LLMClient | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    llm: LLMClient | None = None,
+    llm_factory: LLMFactory | None = None,
+) -> int:
     parser = argparse.ArgumentParser(description="Avalia o agente SQL no dataset de eval.")
     parser.add_argument(
         "--scripted",
@@ -75,6 +117,18 @@ def main(argv: list[str] | None = None, llm: LLMClient | None = None) -> int:
     parser.add_argument("--max-rounds", type=int, default=DEFAULT_MAX_ROUNDS)
     parser.add_argument("--only", action="append", default=None, help="Roda só este id.")
     parser.add_argument("--json", type=Path, default=None, help="Grava o relatório em JSON.")
+    parser.add_argument(
+        "--min-answer",
+        type=_fraction,
+        default=None,
+        help="Piso de resposta certa (0 a 1). Abaixo dele, sai com código 3.",
+    )
+    parser.add_argument(
+        "--min-path",
+        type=_fraction,
+        default=None,
+        help="Piso de caminho certo (0 a 1). Abaixo dele, sai com código 3.",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -86,7 +140,9 @@ def main(argv: list[str] | None = None, llm: LLMClient | None = None) -> int:
             cases = [c for c in cases if c.id in args.only]
 
         factory: LLMFactory
-        if args.scripted:
+        if llm_factory is not None:
+            factory, model = llm_factory, getattr(llm_factory, "__name__", "LLM injetado")
+        elif args.scripted:
             factory, model = oracle_llm, "ScriptedLLM (oráculo)"
         else:
             client = llm or OllamaClient.from_env()
@@ -116,6 +172,13 @@ def main(argv: list[str] | None = None, llm: LLMClient | None = None) -> int:
     if args.json is not None:
         args.json.write_text(report.model_dump_json(indent=2), encoding="utf-8")
         print(f"Relatório JSON em {args.json}", file=sys.stderr)
+    if args.min_answer is None and args.min_path is None:
+        return 0
+    below = check_floors(report, min_answer=args.min_answer, min_path=args.min_path)
+    if below:
+        print(f"\nAbaixo do piso: {'; '.join(below)}")
+        return EXIT_BELOW_FLOOR
+    print("\nPisos: ok")
     return 0
 
 
