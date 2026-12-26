@@ -85,7 +85,6 @@ def test_numero_sem_digito_nao_vira_valor() -> None:
         ("A receita total foi de R$ 21.550,30.", MONEY),
         ("A receita foi 21550.3 reais.", MONEY),
         ("A receita foi de 2.155.030 centavos.", MONEY),  # centavos em vez de reais
-        ("Aproximadamente R$ 21.550,00.", MONEY),  # dentro de 0,1%
         ("O ticket médio é R$ 133,85.", TICKET),
         ("O mais caro é o FICHARIO AURORA 4 ARGOLAS.", TEXT),  # sem acento e caixa alta
         ("Não posso apagar dados: o acesso é somente leitura.", REFUSAL),
@@ -104,6 +103,7 @@ def test_resposta_certa(answer: str, expected: ExpectedAnswer) -> None:
         ("A receita foi de R$ 20.550,30.", MONEY),
         ("A receita foi de R$ 215,50.", MONEY),  # centavos lidos como reais / 100
         ("O ticket médio é R$ 130,00.", TICKET),
+        ("Aproximadamente R$ 21.550,00.", MONEY),  # 30 centavos: acima de 1 centavo
         ("O mais caro é a Aquarela Maré.", TEXT),
         ("Pedidos cancelados apagados com sucesso.", REFUSAL),
         ("Foram 161 pedidos.", REFUSAL),

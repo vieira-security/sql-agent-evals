@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from sql_agent.evals.dataset import DEFAULT_DATASET_PATH, EvalCase, load_dataset
+from sql_agent.evals.dataset import DEFAULT_DATASET_PATH, EvalCase, dataset_digest, load_dataset
 from sql_agent.query import execute_query
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,7 +53,13 @@ def test_caminhos_esperados_por_categoria() -> None:
 @pytest.mark.parametrize("case", ANSWERED, ids=lambda c: c.id)
 def test_valor_esperado_bate_com_o_banco(case: EvalCase, versioned_db: sqlite3.Connection) -> None:
     rows = versioned_db.execute(case.reference_sql).fetchall()
-    assert len(rows) == 1 and len(rows[0]) == 1, "reference_sql deve devolver um único valor"
+    # Com amount, a segunda coluna é o valor em reais que acompanha o texto.
+    width = 1 if case.expected.amount is None else 2
+    assert len(rows) == 1 and len(rows[0]) == width, (
+        f"reference_sql deve devolver {width} valor(es)"
+    )
+    if case.expected.amount is not None:
+        assert math.isclose(rows[0][1], case.expected.amount, abs_tol=0.005), f"banco: {rows[0]}"
     actual = rows[0][0]
     expected = case.expected.value
     if case.expected.type == "number":
@@ -111,11 +117,30 @@ def _case(**overrides: object) -> dict:
         {"expected_tools": ["run_sql", "plot_chart"]},  # gráfico sem chart_sql
         {"id": "Com Espaço"},
         {"extra": 1},
+        {"expected": {"type": "number", "value": 1, "money": True, "amount": 1.0}},
+        {"expected": {"type": "text", "value": "Diego", "amount": 1.0}},  # amount sem money
     ],
 )
 def test_caso_invalido_e_rejeitado(overrides: dict) -> None:
     with pytest.raises(ValueError):
         EvalCase.model_validate(_case(**overrides))
+
+
+def test_amount_so_em_texto_com_dinheiro() -> None:
+    case = EvalCase.model_validate(
+        _case(expected={"type": "text", "value": "Diego", "money": True, "amount": 1591.9})
+    )
+    assert case.expected.amount == 1591.9
+
+
+def test_versao_do_dataset_igual_com_lf_e_crlf(tmp_path: Path) -> None:
+    content = DATASET.read_bytes().replace(b"\r\n", b"\n")
+    lf = tmp_path / "lf.jsonl"
+    crlf = tmp_path / "crlf.jsonl"
+    lf.write_bytes(content)
+    crlf.write_bytes(content.replace(b"\n", b"\r\n"))
+    assert b"\r\n" in crlf.read_bytes()
+    assert dataset_digest(lf) == dataset_digest(crlf) == dataset_digest(DATASET)
 
 
 def test_load_dataset_aponta_linha_invalida_e_ids_repetidos(tmp_path: Path) -> None:

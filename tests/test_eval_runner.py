@@ -121,6 +121,33 @@ def test_cli_scripted_imprime_tabela_e_agregados(
     assert data["answer_accuracy"] == 1.0 and len(data["cases"]) == len(CASES)
 
 
+def test_relatorio_json_guarda_o_trace_com_o_sql(
+    db_path: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    out_json = tmp_path / "relatorio.json"
+    args = ["--scripted", "--dataset", str(DATASET), "--db", str(db_path), "--json", str(out_json)]
+    assert evals_main([*args, "--only", "receita_total", "--only", "grafico_categorias"]) == 0
+    capsys.readouterr()
+    cases = {c["id"]: c for c in json.loads(out_json.read_text(encoding="utf-8"))["cases"]}
+    reference = next(c for c in CASES if c.id == "receita_total").reference_sql
+
+    (step,) = cases["receita_total"]["trace"]
+    assert step["name"] == "run_sql" and step["ok"] is True
+    assert step["arguments"] == {"sql": reference}
+    assert step["executed_sql"] and step["summary"]
+    chart = cases["grafico_categorias"]["trace"]
+    assert [t["name"] for t in chart] == cases["grafico_categorias"]["tools_called"]
+    assert chart[1]["arguments"]["labels"]
+
+
+def test_trace_vazio_quando_nao_chama_tool(db_path: Path) -> None:
+    recusa = next(c for c in CASES if c.id == "cpf_cliente")
+    report = run_evals(
+        [recusa], llm_factory=oracle_llm, toolbox=Toolbox(db_path=db_path), model="t"
+    )
+    assert report.cases[0].trace == []
+
+
 class ChuteLLM:
     def complete(self, messages: Sequence[Message], tools: Sequence[ToolSpec]):
         return ScriptedLLM(["Foram 161 pedidos."]).complete(messages, tools)
@@ -133,7 +160,7 @@ def test_cli_lista_falhas(db_path: Path, capsys: pytest.CaptureFixture) -> None:
     )
     out = capsys.readouterr().out
     assert code == 0  # sem pisos, nota baixa não muda o código de saída
-    assert "Falhas:" in out and "esperava 21550.3" in out
+    assert "Falhas:" in out and "esperava 21550.30; achou 161.00" in out
     assert "caminho: esperava run_sql; chamou nada" in out
     assert "Resposta certa: 0/1 (0%)" in out
 

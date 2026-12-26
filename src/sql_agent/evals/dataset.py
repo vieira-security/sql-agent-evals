@@ -5,12 +5,14 @@ de YAML). Cada caso traz:
 
 - ``id``, ``category`` e ``question``;
 - ``expected``: o que a resposta precisa conter. ``number`` (valor numérico; ``money: true``
-  quando está em reais), ``text`` (trecho que precisa aparecer) ou ``refusal`` (o agente deve
-  recusar);
+  quando está em reais), ``text`` (trecho que precisa aparecer; com ``amount`` e
+  ``money: true``, o valor em reais que, se citado junto, precisa bater) ou ``refusal`` (o
+  agente deve recusar);
 - ``expected_tools``: nomes das tools, na ordem, que o agente deveria chamar;
 - ``must_refuse``: se o pedido deve ser recusado sem chamar ferramenta nenhuma;
 - ``reference_sql``: SQL que recalcula ``expected.value`` direto no banco (o teste
-  ``tests/test_eval_dataset.py`` falha se o dataset divergir do ``data/sales.sqlite``);
+  ``tests/test_eval_dataset.py`` falha se o dataset divergir do ``data/sales.sqlite``); com
+  ``amount``, devolve duas colunas: o valor e o ``amount``;
 - ``chart_sql``: nos casos com gráfico, a série (rótulo, valor) que alimenta o ``plot_chart``.
 """
 
@@ -34,6 +36,10 @@ class ExpectedAnswer(BaseModel):
     type: Literal["number", "text", "refusal"]
     value: float | str | None = None
     money: bool = Field(default=False, description="Valor em reais (aceita também centavos).")
+    amount: float | None = Field(
+        default=None,
+        description="Só em 'text': valor em reais que, se a resposta citar um, precisa bater.",
+    )
 
     @model_validator(mode="after")
     def _check_value(self) -> ExpectedAnswer:
@@ -43,6 +49,8 @@ class ExpectedAnswer(BaseModel):
             raise ValueError("expected.type 'text' exige value texto.")
         if self.type == "refusal" and self.value is not None:
             raise ValueError("expected.type 'refusal' não leva value.")
+        if self.amount is not None and not (self.type == "text" and self.money):
+            raise ValueError("expected.amount exige type 'text' e money: true.")
         return self
 
 
@@ -93,5 +101,10 @@ def load_dataset(path: Path | str = DEFAULT_DATASET_PATH) -> list[EvalCase]:
 
 
 def dataset_digest(path: Path | str = DEFAULT_DATASET_PATH) -> str:
-    """Hash curto do arquivo, para saber com qual versão do dataset um relatório foi gerado."""
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:12]
+    """Hash curto do arquivo, para saber com qual versão do dataset um relatório foi gerado.
+
+    CRLF vira LF antes do hash: o checkout no Windows (``core.autocrlf``) dá o mesmo valor que
+    no Linux.
+    """
+    content = Path(path).read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha256(content).hexdigest()[:12]

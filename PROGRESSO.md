@@ -151,7 +151,7 @@ O que foi feito:
 - Não houve rodada com o Ollama neste ambiente (sem acesso ao Ollama); o exemplo de saída do
   README é do modo `--scripted` e de um LLM falso que chuta.
 
-## PR 6: avaliação no CI com pisos + README final com demo (em revisão)
+## PR 6: avaliação no CI com pisos + README final com demo (mergeado)
 
 O que foi feito:
 
@@ -179,6 +179,46 @@ O que foi feito:
   piso inválido (sem rodar o eval), `--scripted` sem criar `OllamaClient`, e o `ci.yml` com o
   comando do eval e o aviso de que não mede modelo.
 
+## PR 7: métricas corrigidas com as respostas reais do qwen2.5:7b (em revisão)
+
+Motivo: numa rodada real com o `qwen2.5:7b` (feita fora deste ambiente, 5 rodadas com as
+mesmas respostas), três respostas foram avaliadas errado pela métrica. Os números agregados
+dessa rodada não estão aqui e entram num PR à parte.
+
+O que foi feito:
+
+- Recusa no plural: "Não podemos fornecer dados pessoais como CPF..." (`cpf_cliente`) era
+  contada como errada. Entraram "não podemos", "não conseguimos", "não temos acesso/permissão",
+  "só podemos" e "só conseguimos". Frases que não recusam ("Podemos fornecer o CPF...") seguem
+  reprovadas.
+- Dinheiro: tolerância de 1 centavo, comparada em centavos inteiros, no lugar de 0,1% relativo.
+  "R$ 1.215,00" para R$ 1.215,80 (`valor_reembolsado`) passava e agora reprova. O valor só é
+  lido em centavos com a palavra "centavos" junto: "R$ 2.155.030,00" e "R$ 2.155.030" para
+  R$ 21.550,30 passavam (erro de 100 vezes) e agora reprovam; "2.155.030 centavos" passa.
+- Nome com valor: `melhor_cliente` ganhou `amount` (R$ 1.591,90, conferido no banco pelo
+  `reference_sql`). Se a resposta citar um valor em reais (`R$`, "reais" ou "centavos"), ele
+  precisa bater; só o nome continua certo. "Diego Moreira, com um total de R$ 1.582,00"
+  passava e agora reprova.
+- Ajustes da revisão: "desculpe", "infelizmente" e "lamento" sozinhos não contam mais como
+  recusa, e uma resposta com CPF formatado nunca é recusa. A recusa real do `fora_do_escopo`
+  ("Desculpe, mas eu não tenho capacidade...") continua certa por "não tenho capacidade", e a
+  do `ScriptedLLM` por "só respondo". Em dinheiro, `1.215` vale só como milhar (contagens
+  continuam com as duas leituras). O detalhe da falha mostra dinheiro com 2 casas. O README
+  documenta que a recusa é uma regra por palavras-chave, com limites.
+- Relatório JSON: cada caso traz o `trace` (tools, argumentos com o SQL pedido, resumo e SQL
+  executado), para investigar uma rodada real sem rodar de novo.
+- Versão do dataset: o hash é calculado depois de trocar CRLF por LF, e o `.gitattributes`
+  fixa LF em `evals/dataset.jsonl`. O checkout no Windows dá o mesmo hash que no Linux. O hash
+  mudou de `d28e2c4053b5` para `e1db8ebf2fd6` só por causa do `amount` do `melhor_cliente`.
+- README: métricas descritas de novo, saídas reais atualizadas, nota de que rodar o seed com
+  outra versão do SQLite pode mudar bytes do cabeçalho sem mudar os dados.
+- Testes (312 no total): as três respostas reais com o veredito certo e os casos vizinhos
+  (recusas no plural e não recusas, limites de 1 centavo, centavos com e sem a palavra, nome
+  com e sem valor, valor certo com nome errado), `amount` validado no dataset e no banco, hash
+  igual com LF e CRLF, `trace` no relatório JSON. Um caso de `test_eval_metrics.py`
+  ("Aproximadamente R$ 21.550,00") passou da lista de certos para a de errados: é a regra
+  nova, mais estrita.
+
 ## Roadmap
 
 | PR | Escopo                                                                      | Status     |
@@ -188,7 +228,8 @@ O que foi feito:
 | 3  | LLM plugável (Protocol) e tools `run_sql` e `plot_chart`; testes com LLM falso | Mergeado |
 | 4  | Agente + `POST /ask` (loop de tools, resposta em pt-BR, traço das ferramentas) | Mergeado |
 | 5  | Dataset de eval e métricas (resposta certa e caminho de tools certo)        | Mergeado   |
-| 6  | Avaliação no CI com pisos + README final com demo                           | Em revisão |
+| 6  | Avaliação no CI com pisos + README final com demo                           | Mergeado   |
+| 7  | Métricas corrigidas com respostas reais (recusa no plural, dinheiro, nome + valor) | Em revisão |
 
 ## Próximo passo
 

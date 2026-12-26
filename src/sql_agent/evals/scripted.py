@@ -30,6 +30,8 @@ def format_brl(value: float) -> str:
 
 def format_expected(expected: ExpectedAnswer) -> str:
     if expected.type == "text":
+        if expected.amount is not None:
+            return f"{expected.value}, com {format_brl(expected.amount)}"
         return str(expected.value)
     value = float(expected.value)  # type: ignore[arg-type]
     if expected.money:
