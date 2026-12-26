@@ -34,3 +34,20 @@ jobs:
 
       - name: Testes (pytest)
         run: uv run pytest
+
+      # Eval com o ScriptedLLM (roteiro ideal), sem rede e sem Ollama. O roteiro dá 100% por
+      # construção, então o piso de 100% pega regressão no código (métricas, runner, agente,
+      # tools, executor, SQL de referência que dá erro). Não pega valor esperado errado no
+      # dataset: a resposta do roteiro sai de case.expected e continua em 100%. Isso fica com o
+      # pytest acima (test_valor_esperado_bate_com_o_banco, que compara com o banco).
+      # Não mede a qualidade de modelo nenhum.
+      - name: Eval com pisos (ScriptedLLM, sem rede)
+        run: uv run python -m sql_agent.evals --scripted --min-answer 1.0 --min-path 1.0 --json eval-report.json
+
+      - name: Guardar relatório do eval
+        if: always() && matrix.python-version == '3.14'
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report
+          path: eval-report.json
+          if-no-files-found: ignore

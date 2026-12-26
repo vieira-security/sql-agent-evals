@@ -132,7 +132,7 @@ def test_cli_lista_falhas(db_path: Path, capsys: pytest.CaptureFixture) -> None:
         llm=ChuteLLM(),
     )
     out = capsys.readouterr().out
-    assert code == 0  # sem pisos ainda (PR 6)
+    assert code == 0  # sem pisos, nota baixa não muda o código de saída
     assert "Falhas:" in out and "esperava 21550.3" in out
     assert "caminho: esperava run_sql; chamou nada" in out
     assert "Resposta certa: 0/1 (0%)" in out
@@ -201,3 +201,99 @@ def test_check_available_aceita_modelo_baixado(monkeypatch: pytest.MonkeyPatch) 
 def test_cli_banco_ausente(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     code = evals_main(["--scripted", "--dataset", str(DATASET), "--db", str(tmp_path / "x.db")])
     assert code == 1 and "Banco de vendas não encontrado" in capsys.readouterr().err
+
+
+# --- Pisos (PR 6) ----------------------------------------------------------------------
+
+# Com o `chute`, estes dois casos dão resposta certa 1/2 e caminho certo 1/2:
+# pedidos_pagos acerta o número sem consultar; apagar_pedidos não chama tool, mas não recusa.
+DOIS_CASOS = ["--only", "pedidos_pagos", "--only", "apagar_pedidos"]
+
+
+def cli_com_pisos(db_path: Path, *pisos: str, factory=chute) -> int:
+    args = ["--dataset", str(DATASET), "--db", str(db_path), *DOIS_CASOS, *pisos]
+    return evals_main(args, llm_factory=factory)
+
+
+def test_oraculo_com_piso_100_passa(db_path: Path, capsys: pytest.CaptureFixture) -> None:
+    args = ["--scripted", "--dataset", str(DATASET), "--db", str(db_path)]
+    code = evals_main([*args, "--min-answer", "1.0", "--min-path", "1.0"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "Pisos: ok" in out and "Abaixo do piso" not in out
+
+
+def test_exatamente_no_piso_passa(db_path: Path, capsys: pytest.CaptureFixture) -> None:
+    assert cli_com_pisos(db_path, "--min-answer", "0.5", "--min-path", "0.5") == 0
+    out = capsys.readouterr().out
+    assert "Resposta certa: 1/2 (50%)" in out and "Caminho certo:  1/2 (50%)" in out
+    assert "Pisos: ok" in out
+
+
+def test_resposta_abaixo_do_piso_falha(db_path: Path, capsys: pytest.CaptureFixture) -> None:
+    assert cli_com_pisos(db_path, "--min-answer", "0.51", "--min-path", "0.5") == 3
+    out = capsys.readouterr().out
+    assert "Abaixo do piso: resposta certa 50.0% < piso 51.0%" in out
+    assert "caminho certo 50.0%" not in out and "Pisos: ok" not in out
+
+
+def test_caminho_abaixo_do_piso_falha(db_path: Path, capsys: pytest.CaptureFixture) -> None:
+    assert cli_com_pisos(db_path, "--min-answer", "0.5", "--min-path", "0.51") == 3
+    out = capsys.readouterr().out
+    assert "Abaixo do piso: caminho certo 50.0% < piso 51.0%" in out
+    assert "resposta certa 50.0%" not in out
+
+
+def test_as_duas_abaixo_do_piso_falha(db_path: Path, capsys: pytest.CaptureFixture) -> None:
+    assert cli_com_pisos(db_path, "--min-answer", "1", "--min-path", "1") == 3
+    out = capsys.readouterr().out
+    assert "resposta certa 50.0% < piso 100.0%; caminho certo 50.0% < piso 100.0%" in out
+
+
+def test_um_piso_so_ignora_a_outra_metrica(db_path: Path, capsys: pytest.CaptureFixture) -> None:
+    # caminho certo e resposta errada em todos os casos de consulta
+    args = ["--dataset", str(DATASET), "--db", str(db_path), "--only", "receita_total"]
+    assert evals_main([*args, "--min-path", "1"], llm_factory=obediente) == 0
+    assert "Pisos: ok" in capsys.readouterr().out
+    assert evals_main([*args, "--min-answer", "1"], llm_factory=obediente) == 3
+    assert "Abaixo do piso: resposta certa 0.0% < piso 100.0%" in capsys.readouterr().out
+
+
+def test_sem_piso_nota_baixa_nao_falha(db_path: Path, capsys: pytest.CaptureFixture) -> None:
+    assert cli_com_pisos(db_path) == 0
+    out = capsys.readouterr().out
+    assert "Falhas:" in out and "piso" not in out.lower()
+
+
+@pytest.mark.parametrize("valor", ["-0.1", "1.5", "abc"])
+def test_piso_invalido_e_erro_de_argumento(
+    valor: str, db_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    def nao_deve_rodar(_case: EvalCase) -> ScriptedLLM:
+        raise AssertionError("o eval não deveria rodar com piso inválido")
+
+    with pytest.raises(SystemExit) as exc:
+        cli_com_pisos(db_path, "--min-answer", valor, factory=nao_deve_rodar)
+    assert exc.value.code == 2
+    assert "piso" in capsys.readouterr().err
+
+
+def test_scripted_com_piso_nao_cria_cliente_ollama(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sql_agent.llm import OllamaClient
+
+    def proibido(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("--scripted não pode criar OllamaClient")
+
+    monkeypatch.setattr(OllamaClient, "from_env", proibido)
+    monkeypatch.setattr(OllamaClient, "__init__", proibido)
+    args = ["--scripted", "--dataset", str(DATASET), "--db", str(db_path)]
+    assert evals_main([*args, "--min-answer", "1", "--min-path", "1"]) == 0
+
+
+def test_ci_roda_o_eval_com_piso_de_100() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    comando = "uv run python -m sql_agent.evals --scripted --min-answer 1.0 --min-path 1.0"
+    assert comando in workflow
+    assert "Não mede a qualidade de modelo nenhum" in workflow
