@@ -60,8 +60,10 @@ Os dois certos: 18/18 (100%)
 Pisos: ok
 ```
 
-Esses 100% são do `ScriptedLLM`, que segue o roteiro ideal de cada caso: provam que dataset,
-métricas, agente, tools e executor estão funcionando juntos, **não** medem modelo nenhum.
+Esses 100% são do `ScriptedLLM`, que segue o roteiro ideal de cada caso: provam que métricas,
+agente, tools e executor estão funcionando juntos. **Não** conferem se o valor esperado de
+cada caso está certo (isso é do pytest, veja [Avaliação](#avaliação-evals)) e **não** medem
+modelo nenhum.
 
 ## Por que isso importa numa vaga de AI Engineer
 
@@ -361,10 +363,18 @@ uv run python -m sql_agent.evals --scripted --min-answer 1.0 --min-path 1.0 --js
 ```
 
 Sem rede e sem Ollama. Como o `ScriptedLLM` segue o roteiro ideal, o resultado esperado é 100%
-por construção; o piso de 100% **pega regressão no código** (um caso do dataset que diverge do
-banco, uma métrica que passa a errar, o agente, as tools ou o executor quebrando), e qualquer
-caso errado derruba o CI. **Não mede a qualidade de um modelo.** O relatório JSON fica como
-artefato do workflow.
+por construção, e qualquer caso errado derruba o CI.
+
+- **O que o piso pega:** regressão no código. Uma métrica que passa a errar, o runner, o agente,
+  as tools ou o executor quebrando, ou um SQL de referência que o executor recusa ou que dá erro
+  (o caminho deixa de estar certo).
+- **O que o piso não pega:** um valor esperado errado no dataset. A resposta final do roteiro é
+  montada a partir de `case.expected`, então, se o valor esperado estiver errado, a resposta
+  repete o erro e o eval continua em 100%. Quem confere o valor esperado contra o banco é o
+  pytest: `test_valor_esperado_bate_com_o_banco`, em `tests/test_eval_dataset.py`, roda o
+  `reference_sql` de cada caso no banco versionado e compara com `expected`.
+
+**Não mede a qualidade de um modelo.** O relatório JSON fica como artefato do workflow.
 
 Saída real de `uv run python -m sql_agent.evals --scripted --min-answer 1.0 --min-path 1.0`:
 

@@ -8,8 +8,11 @@ de resposta certa ou de caminho certo ficar abaixo do piso, sai com código 3. S
 rodada não falha por nota baixa (código 0 mesmo com casos errados).
 
 O CI roda ``--scripted --min-answer 1.0 --min-path 1.0``. O roteiro ideal dá 100% por
-construção, então esse piso pega regressão no código (dataset, métricas, runner, agente,
-tools, executor); não mede a qualidade de modelo nenhum.
+construção, então esse piso pega regressão no código (métricas, runner, agente, tools,
+executor, SQL de referência que dá erro). Não pega valor esperado errado no dataset: a
+resposta final do roteiro é montada a partir de ``case.expected`` e continua em 100%. Quem
+confere o valor esperado contra o banco é o pytest (``test_valor_esperado_bate_com_o_banco``,
+em ``tests/test_eval_dataset.py``). Não mede a qualidade de modelo nenhum.
 
 Códigos de saída: 0 ok; 1 erro de ambiente (Ollama fora do ar, banco ausente, dataset
 inválido); 2 argumento inválido (argparse); 3 abaixo do piso.
