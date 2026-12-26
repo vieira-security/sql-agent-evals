@@ -179,11 +179,11 @@ O que foi feito:
   piso inválido (sem rodar o eval), `--scripted` sem criar `OllamaClient`, e o `ci.yml` com o
   comando do eval e o aviso de que não mede modelo.
 
-## PR 7: métricas corrigidas com as respostas reais do qwen2.5:7b (em revisão)
+## PR 7: métricas corrigidas com as respostas reais do qwen2.5:7b (mergeado)
 
 Motivo: numa rodada real com o `qwen2.5:7b` (feita fora deste ambiente, 5 rodadas com as
 mesmas respostas), três respostas foram avaliadas errado pela métrica. Os números agregados
-dessa rodada não estão aqui e entram num PR à parte.
+dessa rodada entraram no PR 8.
 
 O que foi feito:
 
@@ -219,6 +219,36 @@ O que foi feito:
   ("Aproximadamente R$ 21.550,00") passou da lista de certos para a de errados: é a regra
   nova, mais estrita.
 
+## PR 8: linha de base e conjunto reservado (em revisão)
+
+Agente, prompt, tools e métricas não mudaram.
+
+O que foi feito:
+
+- README: linha de base do `qwen2.5:7b` (Ollama, temperatura 0, 5 rodadas com as mesmas
+  respostas, 26/12/2026, commit `0c2ace3`, dataset `e1db8ebf2fd6`), medida fora deste ambiente.
+  Resposta certa 12/18 (66,7%), caminho certo 17/18 (94,4%), os dois 12/18. Falharam os 6 casos
+  em que a avaliação confere um valor em dinheiro. A divisão por 100 inteiro aparece em 5
+  deles; `receita_2025` não consultou o banco. Limite conhecido registrado: no
+  `grafico_categorias` um valor sem os centavos passou, porque só a categoria é conferida.
+- `evals/holdout.jsonl`: 12 perguntas (5 de dinheiro, 3 de contagem, 2 de texto, 2 recusas)
+  com o texto pedido. Cada `reference_sql` foi conferido com os valores calculados à parte;
+  nenhum divergiu, e os dois de texto não têm empate no topo.
+- `--summary-only`: só os totais e o número de casos com erro técnico do LLM, sem casos,
+  falhas nem progresso por caso. Não combina com `--json` nem com `--only` (código 2).
+  `EvalReport` ganhou `llm_errors`.
+- Regra documentada: o holdout não serve para ajustar o agente; roda antes e depois de uma
+  mudança, só com `--summary-only`.
+- CI: passo do holdout com `ScriptedLLM`, `--summary-only` e piso de 100%. `.gitattributes`
+  fixa LF em `evals/*.jsonl`. O hash do dataset continua `e1db8ebf2fd6`; o do holdout é
+  `5aadc362c10b`.
+- Testes (347 no total; os 312 anteriores passam sem mudança de nome nem de assertion): as
+  mesmas checagens do dataset aplicadas ao holdout (em `tests/test_eval_dataset.py`, o corpo de
+  algumas foi movido para funções auxiliares), perguntas exatas, composição, nada repetido do
+  dataset, sem empate nos textos; oráculo com 100% no holdout; `--summary-only` só com totais
+  (nem no stderr), abaixo do piso sem dizer qual caso, contagem de erros técnicos, proibido com
+  `--json` e `--only`; o `ci.yml` com o passo do holdout.
+
 ## Roadmap
 
 | PR | Escopo                                                                      | Status     |
@@ -229,8 +259,10 @@ O que foi feito:
 | 4  | Agente + `POST /ask` (loop de tools, resposta em pt-BR, traço das ferramentas) | Mergeado |
 | 5  | Dataset de eval e métricas (resposta certa e caminho de tools certo)        | Mergeado   |
 | 6  | Avaliação no CI com pisos + README final com demo                           | Mergeado   |
-| 7  | Métricas corrigidas com respostas reais (recusa no plural, dinheiro, nome + valor) | Em revisão |
+| 7  | Métricas corrigidas com respostas reais (recusa no plural, dinheiro, nome + valor) | Mergeado |
+| 8  | Linha de base (qwen2.5:7b) e conjunto reservado (holdout)                   | Em revisão |
 
 ## Próximo passo
 
-Registrar uma rodada real com o Ollama local (números por modelo, medidos) num PR à parte.
+Corrigir a divisão por 100 inteiro e medir de novo no dataset e no holdout (este só com
+`--summary-only`), comparando com a linha de base.

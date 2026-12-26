@@ -14,6 +14,10 @@ resposta final do roteiro é montada a partir de ``case.expected`` e continua em
 confere o valor esperado contra o banco é o pytest (``test_valor_esperado_bate_com_o_banco``,
 em ``tests/test_eval_dataset.py``). Não mede a qualidade de modelo nenhum.
 
+``--summary-only`` mostra só os totais (e quantos casos tiveram erro técnico do LLM), sem
+casos, falhas nem progresso por caso; não combina com ``--json`` nem com ``--only``. É o modo
+do conjunto reservado (``evals/holdout.jsonl``), que não serve para ajustar o agente.
+
 Códigos de saída: 0 ok; 1 erro de ambiente (Ollama fora do ar, banco ausente, dataset
 inválido); 2 argumento inválido (argparse); 3 abaixo do piso.
 """
@@ -104,6 +108,21 @@ def format_report(report: EvalReport) -> str:
     return "\n".join(lines)
 
 
+def format_summary(report: EvalReport) -> str:
+    """Só os totais: nenhum id, pergunta, resposta ou falha de caso."""
+    n = report.total
+    return "\n".join(
+        [
+            f"Modelo: {report.model} | dataset: {report.dataset} ({report.dataset_version}), "
+            f"{n} casos",
+            f"Resposta certa: {report.answer_correct}/{n} ({report.answer_accuracy:.0%})",
+            f"Caminho certo:  {report.tool_path_correct}/{n} ({report.tool_path_accuracy:.0%})",
+            f"Os dois certos: {report.both_correct}/{n} ({report.both_accuracy:.0%})",
+            f"Erros técnicos do LLM: {report.llm_errors}/{n} (contados como errados)",
+        ]
+    )
+
+
 def main(
     argv: list[str] | None = None,
     llm: LLMClient | None = None,
@@ -121,6 +140,12 @@ def main(
     parser.add_argument("--only", action="append", default=None, help="Roda só este id.")
     parser.add_argument("--json", type=Path, default=None, help="Grava o relatório em JSON.")
     parser.add_argument(
+        "--summary-only",
+        action="store_true",
+        help="Mostra só os totais, sem casos nem falhas (modo do conjunto reservado). "
+        "Não combina com --json nem com --only.",
+    )
+    parser.add_argument(
         "--min-answer",
         type=_fraction,
         default=None,
@@ -133,6 +158,10 @@ def main(
         help="Piso de caminho certo (0 a 1). Abaixo dele, sai com código 3.",
     )
     args = parser.parse_args(argv)
+    if args.summary_only and args.json is not None:
+        parser.error("--summary-only não pode ser usado junto com --json.")
+    if args.summary_only and args.only:
+        parser.error("--summary-only não pode ser usado junto com --only.")
 
     try:
         cases = load_dataset(args.dataset)
@@ -154,7 +183,8 @@ def main(
             factory, model = (lambda _case: client), model_name(client)
 
         def progress(result: CaseResult) -> None:
-            print(f"  {result.id}: {'ok' if result.passed else 'falhou'}", file=sys.stderr)
+            if not args.summary_only:  # o id e o resultado de cada caso ficam escondidos
+                print(f"  {result.id}: {'ok' if result.passed else 'falhou'}", file=sys.stderr)
 
         started = time.monotonic()
         report = run_evals(
@@ -170,7 +200,7 @@ def main(
     except (DatabaseUnavailableError, LLMError, FileNotFoundError, ValueError) as exc:
         print(f"Erro: {exc}", file=sys.stderr)
         return 1
-    print(format_report(report))
+    print(format_summary(report) if args.summary_only else format_report(report))
     print(f"Tempo: {time.monotonic() - started:.1f} s", file=sys.stderr)
     if args.json is not None:
         args.json.write_text(report.model_dump_json(indent=2), encoding="utf-8")

@@ -58,6 +58,11 @@ class EvalReport(BaseModel):
     answer_accuracy: float = Field(description="Fração de casos com a resposta certa (0 a 1).")
     tool_path_accuracy: float = Field(description="Fração de casos com o caminho certo (0 a 1).")
     both_accuracy: float = Field(description="Fração com resposta e caminho certos (0 a 1).")
+    llm_errors: int = Field(
+        default=0,
+        description="Casos com erro técnico do LLM (timeout, resposta malformada), contados "
+        "como errados nas duas métricas.",
+    )
     cases: list[CaseResult]
 
 
@@ -137,5 +142,6 @@ def run_evals(
         answer_accuracy=answers / total,
         tool_path_accuracy=paths / total,
         both_accuracy=both / total,
+        llm_errors=sum(r.error is not None for r in results),
         cases=results,
     )

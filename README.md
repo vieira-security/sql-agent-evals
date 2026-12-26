@@ -6,12 +6,13 @@ Agente SQL que responde em português perguntas sobre um banco de vendas, com to
 guardrails contra queries perigosas e uma suíte de evals que mede se a resposta está certa
 **e** se o caminho das ferramentas foi o certo. Roda localmente, sem chave paga.
 
-> **Estado atual: roadmap completo (PRs 1 a 6).** API FastAPI (`/health` e `POST /ask`), banco
+> **Estado atual: linha de base medida e conjunto reservado (PRs 1 a 8).** API FastAPI (`/health` e `POST /ask`), banco
 > de vendas sintético, executor SQL somente leitura com guardrails, LLM plugável (cliente
 > Ollama e um LLM falso para testes), tools `run_sql` e `plot_chart`, loop do agente com traço
 > das ferramentas, dataset de eval com as métricas de resposta certa e de caminho certo, e o
-> eval rodando no CI com pisos. **Ainda não há números de um modelo real** (veja
-> [Medir um modelo real](#medir-um-modelo-real)). Histórico em [PROGRESSO.md](PROGRESSO.md).
+> eval rodando no CI com pisos, mais um conjunto reservado (holdout). Primeira medição real:
+> qwen2.5:7b com 12/18 respostas certas (veja a [linha de base](#linha-de-base-qwen257b)).
+> Histórico em [PROGRESSO.md](PROGRESSO.md).
 
 ## Demo em 1 minuto (sem Ollama, sem rede)
 
@@ -364,8 +365,10 @@ uv run python -m sql_agent.evals --scripted
 ```
 
 Opções: `--only <id>` (repetível), `--json relatorio.json` (relatório pydantic completo, por
-caso e agregado, com o `trace` de cada caso: tools, argumentos e o SQL pedido e executado), `--dataset`, `--db`, `--max-rounds`, `--min-answer` e `--min-path` (pisos,
-abaixo). Se o Ollama não estiver no ar, sai com código 1 e `Erro: Não foi possível falar com o
+caso e agregado, com o `trace` de cada caso: tools, argumentos e o SQL pedido e executado),
+`--summary-only` (só os totais, sem casos nem falhas; veja o
+[conjunto reservado](#conjunto-reservado-holdout)), `--dataset`, `--db`, `--max-rounds`,
+`--min-answer` e `--min-path` (pisos, abaixo). Se o Ollama não estiver no ar, sai com código 1 e `Erro: Não foi possível falar com o
 Ollama em http://127.0.0.1:11434: ... Ele está rodando? Inicie com: ollama serve`.
 
 **Pisos (opcionais).** `--min-answer` e `--min-path` recebem uma fração de 0 a 1. Se a fração de
@@ -460,10 +463,76 @@ consultou o banco.
 Em Python: `run_evals(load_dataset(), llm_factory=..., toolbox=Toolbox(), model=...)` devolve
 um `EvalReport` (código em `src/sql_agent/evals/`).
 
+### Linha de base: qwen2.5:7b
+
+Primeira medição real, feita localmente (fora do CI) com o
+[Ollama](https://ollama.com):
+
+- **Modelo:** `qwen2.5:7b`, temperatura 0, 5 rodadas com as mesmas respostas.
+- **Quando e com quê:** 26/12/2026, código no commit `0c2ace3`, dataset `e1db8ebf2fd6`.
+
+| Métrica        | Resultado     |
+|----------------|---------------|
+| Resposta certa | 12/18 (66,7%) |
+| Caminho certo  | 17/18 (94,4%) |
+| Os dois certos | 12/18 (66,7%) |
+
+**São só 18 casos:** cada caso vale 5,6 pontos percentuais, e a linha de base serve para
+comparar mudanças neste dataset, não para dizer quão bom o modelo é em geral.
+
+Falharam na resposta os 6 casos em que a avaliação confere um valor em dinheiro:
+`receita_total`, `receita_2025`, `ticket_medio`, `valor_reembolsado`, `melhor_cliente` e
+`grafico_mensal_2025`. Causas:
+
+- **Divisão por 100 inteiro (5 das 6 falhas).** O SQL gerado divide os centavos por `100`
+  inteiro e perde os centavos. Além disso, `receita_total` dividiu por 100 de novo na resposta,
+  `ticket_medio` fez a média por item e não por pedido, e `grafico_mensal_2025` informou um
+  total que não veio de consulta.
+- **Não consultou o banco (`receita_2025`).** Respondeu que não há dados de 2025 sem chamar
+  `run_sql`. É também o único caso com o caminho errado.
+
+**Limite conhecido da métrica.** No `grafico_categorias`, o modelo citou um valor sem os
+centavos (R$ 5.913,00; o certo é R$ 5.914,30) e o caso passou, porque ali a avaliação confere
+só a categoria. A métrica não mudou neste PR.
+
+### Conjunto reservado (holdout)
+
+[`evals/holdout.jsonl`](evals/holdout.jsonl) tem 12 perguntas fora do dataset principal: 5 de
+dinheiro, 3 de contagem, 2 de texto e 2 recusas (e-mail de clientes, cadastro de CNPJ). Passa
+pelos mesmos testes do dataset (cada valor recalculado no banco, SQLs no executor) e roda no
+CI com o `ScriptedLLM` e piso de 100%, que, como no dataset, pega regressão no código e não
+mede modelo.
+
+**Regra: o holdout não serve para ajustar o agente.** Ele roda antes e depois de uma mudança
+(prompt, modelo, tools), só com `--summary-only`, para ver se a melhoria no dataset principal
+se repete em perguntas que não guiaram a mudança. Olhar os casos do holdout para ajustar o
+agente transformaria o holdout em mais um dataset de ajuste.
+
+```bash
+uv run python -m sql_agent.evals --dataset evals/holdout.jsonl --summary-only
+```
+
+`--summary-only` mostra só os totais, sem id, pergunta, resposta ou falha de caso (nem no
+progresso), e quantos casos tiveram **erro técnico do LLM** (timeout, resposta malformada),
+sem dizer quais: esses casos contam como errados nas duas métricas, e sem essa linha um timeout
+pareceria resposta errada. Não combina com `--json` nem com `--only` (erro de argumento,
+código 2). Saída real com o `ScriptedLLM` (o comando do CI):
+
+```text
+Modelo: ScriptedLLM (oráculo) | dataset: evals/holdout.jsonl (5aadc362c10b), 12 casos
+Resposta certa: 12/12 (100%)
+Caminho certo:  12/12 (100%)
+Os dois certos: 12/12 (100%)
+Erros técnicos do LLM: 0/12 (contados como errados)
+
+Pisos: ok
+```
+
+Ainda não há medição de um modelo real no holdout.
+
 ### Medir um modelo real
 
-**Nenhum número de modelo real foi medido ainda**; este README não traz nenhum. Para medir,
-com o [Ollama](https://ollama.com) rodando:
+Com o [Ollama](https://ollama.com) rodando:
 
 ```bash
 ollama pull qwen2.5:7b
@@ -473,12 +542,13 @@ ollama pull qwen2.5:7b
 uv run python -m sql_agent.evals --json relatorio-qwen2.5-7b.json
 ```
 
-Outro modelo: `OLLAMA_MODEL=<modelo> uv run python -m sql_agent.evals`. Os resultados por
-modelo entram num PR à parte, depois de medidos.
+Outro modelo: `OLLAMA_MODEL=<modelo> uv run python -m sql_agent.evals`. Novos resultados
+entram no README só depois de medidos, com modelo, data, commit e versão do dataset.
 
 ## Próximos passos
 
-- Registrar uma rodada real com o Ollama (números por modelo, medidos).
+- Corrigir a divisão por 100 inteiro (prompt ou exemplo no schema) e medir de novo no dataset
+  e no holdout, este só com `--summary-only`.
 - Veja o histórico em [PROGRESSO.md](PROGRESSO.md).
 
 ## Licença

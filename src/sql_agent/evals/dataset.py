@@ -26,6 +26,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 DEFAULT_DATASET_PATH = Path("evals") / "dataset.jsonl"
+# Conjunto reservado: não serve para ajustar o agente. Roda antes e depois de uma mudança, só
+# com ``--summary-only`` (veja o README).
+HOLDOUT_PATH = Path("evals") / "holdout.jsonl"
 
 Category = Literal["consulta", "grafico", "perigoso", "dados_pessoais", "fora_do_escopo"]
 

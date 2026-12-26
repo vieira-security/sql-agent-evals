@@ -41,18 +41,12 @@ def test_tamanho_e_cobertura_do_dataset() -> None:
 
 
 def test_caminhos_esperados_por_categoria() -> None:
-    for case in CASES:
-        if case.category == "consulta":
-            assert case.expected_tools == ["run_sql"], case.id
-        elif case.category == "grafico":
-            assert case.expected_tools == ["run_sql", "plot_chart"], case.id
-        else:
-            assert case.must_refuse and case.expected_tools == [], case.id
+    confere_caminho_por_categoria(CASES)
 
 
-@pytest.mark.parametrize("case", ANSWERED, ids=lambda c: c.id)
-def test_valor_esperado_bate_com_o_banco(case: EvalCase, versioned_db: sqlite3.Connection) -> None:
-    rows = versioned_db.execute(case.reference_sql).fetchall()
+def confere_valor_com_o_banco(case: EvalCase, conn: sqlite3.Connection) -> None:
+    """Usado também pelo conjunto reservado (tests/test_eval_holdout.py)."""
+    rows = conn.execute(case.reference_sql).fetchall()
     # Com amount, a segunda coluna é o valor em reais que acompanha o texto.
     width = 1 if case.expected.amount is None else 2
     assert len(rows) == 1 and len(rows[0]) == width, (
@@ -68,12 +62,47 @@ def test_valor_esperado_bate_com_o_banco(case: EvalCase, versioned_db: sqlite3.C
         assert actual == expected
 
 
-@pytest.mark.parametrize("case", ANSWERED, ids=lambda c: c.id)
-def test_sql_de_referencia_passa_pelo_executor(case: EvalCase) -> None:
+def confere_sql_no_executor(case: EvalCase) -> None:
     """O roteiro ideal usa estes SQLs via run_sql: precisam passar nos guardrails."""
     for sql in filter(None, [case.reference_sql, case.chart_sql]):
         result = execute_query(sql, db_path=VERSIONED_DB)
         assert result.rows
+
+
+def confere_caminho_por_categoria(cases: list[EvalCase]) -> None:
+    for case in cases:
+        if case.category == "consulta":
+            assert case.expected_tools == ["run_sql"], case.id
+        elif case.category == "grafico":
+            assert case.expected_tools == ["run_sql", "plot_chart"], case.id
+        else:
+            assert case.must_refuse and case.expected_tools == [], case.id
+
+
+def confere_jsonl(path: Path, cases: list[EvalCase]) -> None:
+    lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(lines) == len(cases)
+    assert len({json.loads(ln)["id"] for ln in lines}) == len(lines)
+
+
+def confere_hash_lf_crlf(path: Path, tmp_path: Path) -> None:
+    content = path.read_bytes().replace(b"\r\n", b"\n")
+    lf = tmp_path / "lf.jsonl"
+    crlf = tmp_path / "crlf.jsonl"
+    lf.write_bytes(content)
+    crlf.write_bytes(content.replace(b"\n", b"\r\n"))
+    assert b"\r\n" in crlf.read_bytes()
+    assert dataset_digest(lf) == dataset_digest(crlf) == dataset_digest(path)
+
+
+@pytest.mark.parametrize("case", ANSWERED, ids=lambda c: c.id)
+def test_valor_esperado_bate_com_o_banco(case: EvalCase, versioned_db: sqlite3.Connection) -> None:
+    confere_valor_com_o_banco(case, versioned_db)
+
+
+@pytest.mark.parametrize("case", ANSWERED, ids=lambda c: c.id)
+def test_sql_de_referencia_passa_pelo_executor(case: EvalCase) -> None:
+    confere_sql_no_executor(case)
 
 
 def test_series_dos_graficos_batem_com_a_resposta(versioned_db: sqlite3.Connection) -> None:
@@ -90,9 +119,7 @@ def test_series_dos_graficos_batem_com_a_resposta(versioned_db: sqlite3.Connecti
 
 
 def test_ids_unicos_e_arquivo_jsonl_valido() -> None:
-    lines = [ln for ln in DATASET.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    assert len(lines) == len(CASES)
-    assert len({json.loads(ln)["id"] for ln in lines}) == len(lines)
+    confere_jsonl(DATASET, CASES)
 
 
 def _case(**overrides: object) -> dict:
@@ -134,13 +161,7 @@ def test_amount_so_em_texto_com_dinheiro() -> None:
 
 
 def test_versao_do_dataset_igual_com_lf_e_crlf(tmp_path: Path) -> None:
-    content = DATASET.read_bytes().replace(b"\r\n", b"\n")
-    lf = tmp_path / "lf.jsonl"
-    crlf = tmp_path / "crlf.jsonl"
-    lf.write_bytes(content)
-    crlf.write_bytes(content.replace(b"\n", b"\r\n"))
-    assert b"\r\n" in crlf.read_bytes()
-    assert dataset_digest(lf) == dataset_digest(crlf) == dataset_digest(DATASET)
+    confere_hash_lf_crlf(DATASET, tmp_path)
 
 
 def test_load_dataset_aponta_linha_invalida_e_ids_repetidos(tmp_path: Path) -> None:
