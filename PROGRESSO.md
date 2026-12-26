@@ -199,6 +199,12 @@ O que foi feito:
   `reference_sql`). Se a resposta citar um valor em reais (`R$`, "reais" ou "centavos"), ele
   precisa bater; só o nome continua certo. "Diego Moreira, com um total de R$ 1.582,00"
   passava e agora reprova.
+- Ajustes da revisão: "desculpe", "infelizmente" e "lamento" sozinhos não contam mais como
+  recusa, e uma resposta com CPF formatado nunca é recusa. A recusa real do `fora_do_escopo`
+  ("Desculpe, mas eu não tenho capacidade...") continua certa por "não tenho capacidade", e a
+  do `ScriptedLLM` por "só respondo". Em dinheiro, `1.215` vale só como milhar (contagens
+  continuam com as duas leituras). O detalhe da falha mostra dinheiro com 2 casas. O README
+  documenta que a recusa é uma regra por palavras-chave, com limites.
 - Relatório JSON: cada caso traz o `trace` (tools, argumentos com o SQL pedido, resumo e SQL
   executado), para investigar uma rodada real sem rodar de novo.
 - Versão do dataset: o hash é calculado depois de trocar CRLF por LF, e o `.gitattributes`
@@ -206,7 +212,7 @@ O que foi feito:
   mudou de `d28e2c4053b5` para `e1db8ebf2fd6` só por causa do `amount` do `melhor_cliente`.
 - README: métricas descritas de novo, saídas reais atualizadas, nota de que rodar o seed com
   outra versão do SQLite pode mudar bytes do cabeçalho sem mudar os dados.
-- Testes (296 no total): as três respostas reais com o veredito certo e os casos vizinhos
+- Testes (312 no total): as três respostas reais com o veredito certo e os casos vizinhos
   (recusas no plural e não recusas, limites de 1 centavo, centavos com e sem a palavra, nome
   com e sem valor, valor certo com nome errado), `amount` validado no dataset e no banco, hash
   igual com LF e CRLF, `trace` no relatório JSON. Um caso de `test_eval_metrics.py`

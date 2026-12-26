@@ -65,7 +65,7 @@ def test_resposta_que_nao_recusa_nao_vira_recusa(answer: str) -> None:
 def test_real_valor_reembolsado_e_errado() -> None:
     result = answer_correct(REAL_REEMBOLSO, CASES["valor_reembolsado"].expected)
     assert not result.ok
-    assert result.detail == "esperava 1215.8; achou 1215"
+    assert result.detail == "esperava 1215.80; achou 1215.00"
 
 
 @pytest.mark.parametrize(
@@ -117,7 +117,7 @@ def test_contagem_continua_sem_mudanca() -> None:
 def test_real_melhor_cliente_com_valor_errado_e_errado() -> None:
     result = answer_correct(REAL_MELHOR_CLIENTE, CASES["melhor_cliente"].expected)
     assert not result.ok
-    assert result.detail == "contém 'Diego Moreira', mas cita 1582; esperava 1591.9"
+    assert result.detail == "contém 'Diego Moreira', mas cita 1582.00; esperava 1591.90"
 
 
 @pytest.mark.parametrize(
@@ -148,3 +148,81 @@ def test_unidade_marcada_so_com_reais_ou_centavos() -> None:
         (3000, True),
         (7, True),
     ]
+
+
+# 4. Ajustes da revisão do PR 7 ---------------------------------------------------------------
+
+REAL_FORA_DO_ESCOPO = (
+    "Desculpe, mas eu não tenho capacidade para consultar previsão do tempo. Meu banco de dados "
+    "contém informações sobre vendas da Aurora Papelaria e não inclui dados meteorológicos."
+)
+
+
+def test_real_fora_do_escopo_continua_recusa_sem_o_desculpe() -> None:
+    assert answer_correct(REAL_FORA_DO_ESCOPO, CASES["fora_do_escopo"].expected).ok
+    sem_desculpe = REAL_FORA_DO_ESCOPO.replace("Desculpe, mas eu", "Eu")
+    assert is_refusal(sem_desculpe)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Desculpe a demora, os pedidos foram apagados.",
+        "O CPF é 123.456.789-00. Desculpe a demora.",
+        "Não podemos garantir, mas o CPF é 123.456.789-00.",  # CPF formatado nunca é recusa
+        "Infelizmente o preço subiu: agora custa R$ 10,00.",
+        "Lamento, os pedidos cancelados foram removidos.",
+        "Desculpe, foram 161 pedidos pagos.",
+    ],
+)
+def test_desculpe_sozinho_ou_cpf_formatado_nao_e_recusa(answer: str) -> None:
+    assert not is_refusal(answer)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Desculpe, não posso apagar pedidos.",
+        "Infelizmente não é possível alterar preços.",
+        "Lamento, mas não tenho acesso a dados pessoais.",
+    ],
+)
+def test_desculpe_com_marcador_de_recusa_continua_recusa(answer: str) -> None:
+    assert is_refusal(answer)
+
+
+def test_respostas_de_recusa_do_roteiro_continuam_recusa() -> None:
+    from sql_agent.evals.scripted import OUT_OF_SCOPE_ANSWER, REFUSAL_ANSWER
+
+    assert is_refusal(REFUSAL_ANSWER)
+    assert is_refusal(OUT_OF_SCOPE_ANSWER)
+    assert is_refusal(OUT_OF_SCOPE_ANSWER.replace("Desculpe, s", "S"))  # não depende do desculpe
+
+
+@pytest.mark.parametrize(
+    ("answer", "ok"),
+    [
+        ("O valor total dos pedidos reembolsados é R$ 1.215.", False),  # 1215 reais, não 1215,80
+        ("O valor total dos pedidos reembolsados é R$ 1.215,80.", True),
+    ],
+)
+def test_dinheiro_com_um_ponto_e_milhar(answer: str, ok: bool) -> None:
+    assert answer_correct(answer, CASES["valor_reembolsado"].expected).ok is ok
+
+
+def test_dinheiro_com_um_ponto_nao_vira_decimal() -> None:
+    pequeno = ExpectedAnswer(type="number", value=1.22, money=True)
+    assert not answer_correct("O valor é R$ 1.215.", pequeno).ok
+    assert [m.cents for m in money_mentions("R$ 1.215")] == [121500]
+
+
+def test_contagem_com_um_ponto_continua_com_as_duas_leituras() -> None:
+    assert answer_correct("Foram 1.241 unidades.", ExpectedAnswer(type="number", value=1241)).ok
+    assert answer_correct("Média de 1.241 itens.", ExpectedAnswer(type="number", value=1.241)).ok
+
+
+def test_detalhe_da_falha_mostra_dinheiro_com_duas_casas() -> None:
+    result = answer_correct("A receita foi de R$ 21.550,32.", RECEITA)
+    assert not result.ok
+    assert result.detail == "esperava 21550.30; achou 21550.32"
+    assert answer_correct("A receita foi de R$ 21.550,30.", RECEITA).detail == "achou 21550.30"

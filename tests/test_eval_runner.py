@@ -160,7 +160,7 @@ def test_cli_lista_falhas(db_path: Path, capsys: pytest.CaptureFixture) -> None:
     )
     out = capsys.readouterr().out
     assert code == 0  # sem pisos, nota baixa não muda o código de saída
-    assert "Falhas:" in out and "esperava 21550.3" in out
+    assert "Falhas:" in out and "esperava 21550.30; achou 161.00" in out
     assert "caminho: esperava run_sql; chamou nada" in out
     assert "Resposta certa: 0/1 (0%)" in out
 
